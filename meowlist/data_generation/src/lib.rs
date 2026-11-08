@@ -83,7 +83,7 @@ pub fn store_data_serialized(f: &mut dyn Write, data: impl Serialize) -> Result<
     f.write_all(&bin_data)
 }
 
-pub fn load_data<P: AsRef<Path>>(dir: P, ratio: Vec<f64>) -> Result<TestData, io::Error> {
+pub fn load_data<P: AsRef<Path>, R: AsRef<[f64]>>(dir: P, ratio: R) -> Result<TestData, io::Error> {
     let dir = dir.as_ref();
 
     let init_data_path = path::PathBuf::from(dir).join("init_data.bin");
@@ -93,7 +93,7 @@ pub fn load_data<P: AsRef<Path>>(dir: P, ratio: Vec<f64>) -> Result<TestData, io
     let mut ops_data = Vec::new();
     let mut dump_data = Vec::new();
 
-    for r in ratio.iter() {
+    for r in ratio.as_ref().iter() {
         let dump_data_path = std::path::PathBuf::from(dir).join(dump_list_file!(r));
         let mut dump_data_file = fs::File::open(&dump_data_path)?;
         let dump: ListDumpData = load_data_from(&mut dump_data_file)?;

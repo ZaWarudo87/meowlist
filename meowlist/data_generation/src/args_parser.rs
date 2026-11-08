@@ -10,7 +10,7 @@ pub struct ArgsContent {
 pub fn parse_args(args: env::Args) -> Result<ArgsContent, String> {
     let args: Vec<String> = args.collect();
     let usage = format!(
-        "usage: {} [init_size] [op_num] [distribution] [output_dir] [write_ratio...]",
+        "usage: {} [init_size] [op_num] [output_dir] [write_ratio...]",
         args[0]
     );
 
