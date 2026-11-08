@@ -1,0 +1,13 @@
+[package]
+name = "data_generation"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+plotters = { version = "0.3.7" }
+rand = "0.10.3"
+rand_distr = "0.6"
+serde = { version = "1.0.229", features = ["derive"] }
+bincode = "1.3"
+index_list = { version = "0.3.0", features = ["iter_mut"] }
+

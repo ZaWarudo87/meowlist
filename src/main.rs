@@ -6,6 +6,11 @@ use meowlist::bench::run_benchmark;
 use meowlist::llist::baseline::StdLL;
 use meowlist::workload::synth::{generate_workload, Distribution};
 
+#[cfg(test)]
+use std::error::Error;
+#[cfg(test)]
+use data_generation::{TestData, load_data};
+
 fn main() {
     let argv: Vec<String> = env::args().collect();
     if argv.len() != 2 {
@@ -37,4 +42,10 @@ fn main() {
     println!("--------------------------------------------------");
     println!(">>> Performance Speedup: {:.2}x <<<", speedup);
     println!("--------------------------------------------------");
+}
+
+#[test]
+fn data_gen() -> Result<(), Box<dyn Error>> {
+    let _test_data: TestData = load_data("./data_generation/data/", vec![0.3, 0.5])?;
+    Ok(())
 }

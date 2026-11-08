@@ -3,6 +3,10 @@ name = "meowlist"
 version = "0.1.0"
 edition = "2024"
 
+[workspace]
+members = ["data_generation"]
+
 [dependencies]
 hdrhistogram = "7.6.0"
 plotters = "0.3.7"
+data_generation = { version="0.1.0", path="data_generation" }
