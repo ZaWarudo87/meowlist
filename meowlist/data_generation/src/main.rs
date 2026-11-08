@@ -57,15 +57,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut update_counter = 0;
                 let mut insert_counter = 0;
                 let mut delete_counter = 0;
+                let mut prev_idx = (list.last_index(), list.len() - 1);
 
                 let ops: Vec<LinkedListOp> = (0..args.op_num)
                     .map(|_| {
                         let idx = rand::random_range(0..list.len());
-                        let mut idx_list = list.first_index();
+                        let mut idx_list;
 
-                        for _i in 0..idx {
-                            idx_list = list.next_index(idx_list);
+                        if idx.abs_diff(prev_idx.1) < idx {
+                            idx_list = prev_idx.0;
+
+                            if prev_idx.1 > idx {
+                                for _i in 0..idx.abs_diff(prev_idx.1) {
+                                    idx_list = list.prev_index(idx_list);
+                                }
+                            } else if prev_idx.1 < idx {
+                                for _i in 0..idx.abs_diff(prev_idx.1) {
+                                    idx_list = list.next_index(idx_list);
+                                }
+                            }
+                        } else {
+                            idx_list = list.first_index();
+                            for _i in 0..idx {
+                                idx_list = list.next_index(idx_list);
+                            }
                         }
+                        prev_idx = (idx_list, idx);
 
                         if bernoulli_sampler.sample(&mut rng) {
                             let prop = rand::random_range(0.0..1.0);
@@ -98,6 +115,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                                     let d = list.remove(idx_list).unwrap();
                                     curr_existed_id.remove(&d.get_id());
+                                    prev_idx = (list.last_index(), list.len() - 1);
 
                                     LinkedListOp::Remove { idx }
                                 }
