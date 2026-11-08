@@ -3,4 +3,8 @@ name = "meowlist"
 version = "0.1.0"
 edition = "2024"
 
+[workspace]
+members = ["data_generation"]
+
 [dependencies]
+data_generation = { version="0.1.0", path="data_generation" }
