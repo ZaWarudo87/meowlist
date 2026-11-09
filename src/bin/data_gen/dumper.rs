@@ -5,7 +5,7 @@ use std::{
     path::{self, Path},
 };
 
-pub mod args_parser;
+use meowlist::workload::{Elem, InitData, OpData};
 
 #[macro_export]
 macro_rules! ops_file {
@@ -30,52 +30,6 @@ pub struct TestData {
 #[derive(Debug, Serialize, Deserialize, Default, Clone, PartialEq, Eq)]
 pub struct ListDumpData {
     pub d: Vec<Elem>,
-}
-
-#[derive(Debug, Serialize, Deserialize, Default, Copy, Clone)]
-pub struct Elem {
-    id: u64,
-    value: i64,
-}
-
-impl PartialEq for Elem {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-    }
-}
-
-impl Eq for Elem {}
-
-impl Elem {
-    pub fn new(id: u64, value: i64) -> Self {
-        Self { id, value }
-    }
-
-    pub fn update_value(&mut self, value: i64) {
-        self.value = value;
-    }
-
-    pub fn get_id(&self) -> u64 {
-        self.id
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize, Default, Clone)]
-pub struct InitData {
-    pub d: Vec<Elem>,
-}
-
-#[derive(Debug, Serialize, Deserialize, Default, Clone, PartialEq, Eq)]
-pub struct OpData {
-    pub d: Vec<LinkedListOp>,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
-pub enum LinkedListOp {
-    Lookup { idx: usize, ans: Elem },
-    Remove { idx: usize },
-    Insert { idx: usize, data: i64 },
-    Modified { idx: usize, data: i64 },
 }
 
 pub fn store_data_serialized(f: &mut dyn Write, data: impl Serialize) -> Result<(), io::Error> {
