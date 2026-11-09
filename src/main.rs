@@ -9,7 +9,7 @@ use meowlist::workload::synth::{generate_workload, Distribution};
 #[cfg(test)]
 use std::error::Error;
 #[cfg(test)]
-use data_generation::{TestData, load_data};
+use data_gen::{TestData, load_data};
 
 fn main() {
     let argv: Vec<String> = env::args().collect();

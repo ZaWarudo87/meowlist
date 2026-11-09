@@ -1,15 +1,17 @@
-use std::{collections::BTreeSet, env, fs, io, sync::Arc, thread};
-
-use data_generation::{
-    Elem, InitData, LinkedListOp, ListDumpData, OpData, args_parser, dump_list_file, ops_file,
-    store_data_serialized,
-};
 use index_list::IndexList;
 use rand::distr::Bernoulli;
 use rand_distr::Distribution;
+use std::{collections::BTreeSet, env, fs, io, sync::Arc, thread};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args = args_parser::parse_args(env::args())?;
+use meowlist::workload::{Elem, InitData, Op, OpData};
+
+pub mod args_parser;
+pub mod dumper;
+use crate::args_parser::parse_args;
+use crate::dumper::{ListDumpData, store_data_serialized};
+
+pub fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args = parse_args(env::args())?;
 
     match fs::create_dir(&args.output_dir) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
@@ -59,7 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut delete_counter = 0;
                 let mut prev_idx = (list.last_index(), list.len() - 1);
 
-                let ops: Vec<LinkedListOp> = (0..args.op_num)
+                let ops: Vec<Op> = (0..args.op_num)
                     .map(|_| {
                         let idx = rand::random_range(0..list.len());
                         let mut idx_list;
@@ -94,7 +96,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                                     let data = rand::random();
                                     list.get_mut(idx_list).unwrap().update_value(data);
-                                    LinkedListOp::Modified { idx, data }
+                                    Op::Update(idx as u64, data as u64)
                                 }
                                 // insert
                                 0.8..0.9 => {
@@ -107,7 +109,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                                     list.insert_after(idx_list, d);
 
-                                    LinkedListOp::Insert { idx, data }
+                                    Op::Insert(idx as u64, data as u64)
                                 }
                                 // delete
                                 0.9..1.0 => {
@@ -117,14 +119,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     curr_existed_id.remove(&d.get_id());
                                     prev_idx = (list.last_index(), list.len() - 1);
 
-                                    LinkedListOp::Remove { idx }
+                                    Op::Delete(idx as u64)
                                 }
                                 _ => panic!("This shold not happened"),
                             }
                         } else {
                             let ans = *list.get(idx_list).unwrap();
                             read_counter += 1;
-                            LinkedListOp::Lookup { idx, ans }
+                            Op::Search(idx as u64)
                         }
                     })
                     .collect();
@@ -163,16 +165,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 for (cur_idx, ops) in ops_data.d.iter().enumerate() {
                     let (item, count) = match ops {
-                        LinkedListOp::Lookup { idx: _, ans: _ } => {
+                        Op::Search(_) => {
                             read_ops.get_mut(cur_idx / sample_range).unwrap()
                         }
-                        LinkedListOp::Modified { idx: _, data: _ } => {
+                        Op::Update(_, _) => {
                             write_ops.get_mut(cur_idx / sample_range).unwrap()
                         }
-                        LinkedListOp::Insert { idx: _, data: _ } => {
+                        Op::Insert(_, _) => {
                             insert_ops.get_mut(cur_idx / sample_range).unwrap()
                         }
-                        LinkedListOp::Remove { idx: _ } => {
+                        Op::Delete(_) => {
                             delete_ops.get_mut(cur_idx / sample_range).unwrap()
                         }
                     };

@@ -200,18 +200,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
-name = "data_generation"
-version = "0.1.0"
-dependencies = [
- "bincode",
- "index_list",
- "plotters",
- "rand",
- "rand_distr",
- "serde",
-]
-
-[[package]]
 name = "dirs"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -522,9 +510,13 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "meowlist"
 version = "0.1.0"
 dependencies = [
- "data_generation",
+ "bincode",
  "hdrhistogram",
+ "index_list",
  "plotters",
+ "rand",
+ "rand_distr",
+ "serde",
 ]
 
 [[package]]

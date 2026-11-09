@@ -21,6 +21,16 @@ impl ConcurrentLL for StdLL {
         true
     }
 
+    fn update(&self, k: u64, v: u64) -> bool {
+        let mut ll = self.ll.lock().unwrap();
+        if let Some((_, val)) = ll.iter_mut().find(|(i, _)| *i == k) {
+            *val = v;
+            true
+        } else {
+            false
+        }
+    }
+
     fn search(&self, k: u64) -> bool {
         let ll = self.ll.lock().unwrap();
         ll.iter().any(|(i, _)| *i == k)

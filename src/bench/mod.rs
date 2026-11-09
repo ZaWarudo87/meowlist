@@ -118,12 +118,15 @@ pub fn run_benchmark(
             barrier.wait();
 
             for i in start_idx..end_idx {
-                let op = ops[i];
+                let op = ops[i].clone();
                 let op_start = Instant::now();
 
                 match op {
                     Op::Search(key) => {
                         let _ = list.search(key);
+                    }
+                    Op::Update(key, value) => {
+                        let _ = list.update(key, value);
                     }
                     Op::Insert(key, value) => {
                         let _ = list.insert(key, value);

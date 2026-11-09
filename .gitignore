@@ -25,3 +25,4 @@ rustc-ice-*.txt
 
 # experiment results
 plots
+test_data

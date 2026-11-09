@@ -3,10 +3,11 @@ name = "meowlist"
 version = "0.1.0"
 edition = "2024"
 
-[workspace]
-members = ["data_generation"]
-
 [dependencies]
+bincode = "1.3.3"
 hdrhistogram = "7.6.0"
+index_list = "0.3.3"
 plotters = "0.3.7"
-data_generation = { version="0.1.0", path="data_generation" }
+rand = "0.10.3"
+rand_distr = "0.6.0"
+serde = { version = "1.0.229", features = ["derive"] }
