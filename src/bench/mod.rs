@@ -87,8 +87,8 @@ impl fmt::Display for BenchmarkResult {
 //
 // # Returns
 // A populated `BenchmarkResult` struct containing throughput and latency statistics.
-pub fn run_benchmark(
-    list: Arc<dyn ConcurrentLL>,
+pub fn run_benchmark<T: 'static, R: std::error::Error + 'static>(
+    list: Arc<dyn ConcurrentLL<T, R>>,
     ops: Arc<Vec<Op>>,
     threads: usize,
 ) -> BenchmarkResult {
