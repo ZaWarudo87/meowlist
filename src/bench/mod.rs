@@ -29,16 +29,40 @@ impl BenchmarkResult {
         println!("==================================================");
         println!(" Threads           : {}", self.threads);
         println!(" Total Ops  : {}", self.total_ops);
-        println!(" Total Elapsed     : {:.3?} ms", self.elapsed.as_secs_f64() * 1000.0);
-        println!(" Throughput        : {:.2} Ops/sec", self.throughput_ops_sec);
+        println!(
+            " Total Elapsed     : {:.3?} ms",
+            self.elapsed.as_secs_f64() * 1000.0
+        );
+        println!(
+            " Throughput        : {:.2} Ops/sec",
+            self.throughput_ops_sec
+        );
         println!("--------------------------------------------------");
         println!(" Latency Percentiles:");
-        println!("   Min             : {:.2} µs", self.latency_min_ns as f64 / 1000.0);
-        println!("   P50 (Median)    : {:.2} µs", self.latency_p50_ns as f64 / 1000.0);
-        println!("   P90             : {:.2} µs", self.latency_p90_ns as f64 / 1000.0);
-        println!("   P99             : {:.2} µs", self.latency_p99_ns as f64 / 1000.0);
-        println!("   P99.9 (Tail)    : {:.2} µs", self.latency_p999_ns as f64 / 1000.0);
-        println!("   Max             : {:.2} µs", self.latency_max_ns as f64 / 1000.0);
+        println!(
+            "   Min             : {:.2} µs",
+            self.latency_min_ns as f64 / 1000.0
+        );
+        println!(
+            "   P50 (Median)    : {:.2} µs",
+            self.latency_p50_ns as f64 / 1000.0
+        );
+        println!(
+            "   P90             : {:.2} µs",
+            self.latency_p90_ns as f64 / 1000.0
+        );
+        println!(
+            "   P99             : {:.2} µs",
+            self.latency_p99_ns as f64 / 1000.0
+        );
+        println!(
+            "   P99.9 (Tail)    : {:.2} µs",
+            self.latency_p999_ns as f64 / 1000.0
+        );
+        println!(
+            "   Max             : {:.2} µs",
+            self.latency_max_ns as f64 / 1000.0
+        );
         println!("==================================================\n");
     }
 
@@ -87,8 +111,8 @@ impl fmt::Display for BenchmarkResult {
 //
 // # Returns
 // A populated `BenchmarkResult` struct containing throughput and latency statistics.
-pub fn run_benchmark<T: 'static, R: std::error::Error + 'static>(
-    list: Arc<dyn ConcurrentLL<T, R>>,
+pub fn run_benchmark<R: std::error::Error + 'static>(
+    list: Arc<dyn ConcurrentLL<u64, R>>,
     ops: Arc<Vec<Op>>,
     threads: usize,
 ) -> BenchmarkResult {
