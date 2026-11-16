@@ -9,6 +9,7 @@ pub struct Error(ErrorKind);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {
+    Duplicate(u64),
     Delete(u64),
     Update(u64),
     NotFound(u64),
@@ -17,6 +18,7 @@ pub enum ErrorKind {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.0 {
+            ErrorKind::Duplicate(key) => write!(f, "duplicate key at {key}"),
             ErrorKind::Delete(key) => write!(f, "delete error at {key}"),
             ErrorKind::Update(key) => write!(f, "write error at {key}"),
             ErrorKind::NotFound(key) => write!(f, "{key} not found"),
@@ -42,7 +44,10 @@ impl StdLL {
 impl ConcurrentLL<u64, Error> for StdLL {
     fn insert(&self, k: u64, v: u64) -> Result<(), Error> {
         let mut ll = self.ll.lock().unwrap();
-        ll.push_front((k, v));
+        if ll.iter().any(|(key, _)| *key == k) {
+            return Err(Error(ErrorKind::Duplicate(k)));
+        }
+        ll.push_back((k, v));
         Ok(())
     }
 
