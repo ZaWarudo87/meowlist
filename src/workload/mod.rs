@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+pub mod dumper;
+pub mod generator;
 pub mod synth;
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -43,6 +45,10 @@ impl Eq for Elem {}
 impl Elem {
     pub fn new(id: u64, value: i64) -> Self {
         Self { id, value }
+    }
+
+    pub fn get_value(&self) -> u64 {
+        self.value as u64
     }
 
     pub fn update_value(&mut self, value: i64) {

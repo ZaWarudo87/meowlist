@@ -5,7 +5,7 @@ use std::{
     path::{self, Path},
 };
 
-use meowlist::workload::{Elem, InitData, OpData};
+use super::{Elem, InitData, OpData};
 
 #[macro_export]
 macro_rules! ops_file {
