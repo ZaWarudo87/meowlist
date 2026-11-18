@@ -102,24 +102,21 @@ impl fmt::Display for BenchmarkResult {
     }
 }
 
-// Executes a high-concurrency benchmark on any `ConcurrentLL` implementation.
-//
-// # Arguments
-// * `list` - Dynamic dispatch reference (`Arc<dyn ConcurrentLL>`) to the candidate structure.
-// * `ops` - Shared reference to the operation trace slice (`Arc<Vec<Op>>`).
-// * `threads` - Number of worker threads to spawn (1 to 64+).
-//
-// # Returns
-// A populated `BenchmarkResult` struct containing throughput and latency statistics.
-pub fn run_benchmark<R: std::error::Error + 'static>(
-    list: Arc<dyn ConcurrentLL<u64, R>>,
+pub fn run_benchmark<L, F, R>(
+    make_list: F,
     ops: Arc<Vec<Op>>,
     threads: usize,
-) -> BenchmarkResult {
+) -> BenchmarkResult
+where
+    L: ConcurrentLL<u64, R> + 'static,
+    F: FnOnce() -> L,
+    R: std::error::Error + 'static,
+{
     let total_ops = ops.len();
     assert!(total_ops > 0, "Op trace cannot be empty!");
     assert!(threads > 0, "Thread count must be at least 1!");
 
+    let list = Arc::new(make_list());
     let barrier = Arc::new(Barrier::new(threads + 1));
     let chunk_size = total_ops / threads;
     let mut handles = Vec::with_capacity(threads);
@@ -142,21 +139,21 @@ pub fn run_benchmark<R: std::error::Error + 'static>(
             barrier.wait();
 
             for i in start_idx..end_idx {
-                let op = ops[i].clone();
+                let op = &ops[i];
                 let op_start = Instant::now();
 
                 match op {
                     Op::Search(key) => {
-                        let _ = list.search(key);
+                        let _ = list.search(*key);
                     }
                     Op::Update(key, value) => {
-                        let _ = list.update(key, value);
+                        let _ = list.update(*key, *value);
                     }
                     Op::Insert(key, value) => {
-                        let _ = list.insert(key, value);
+                        let _ = list.insert(*key, *value);
                     }
                     Op::Delete(key) => {
-                        let _ = list.delete(key);
+                        let _ = list.delete(*key);
                     }
                 }
 
@@ -199,4 +196,15 @@ pub fn run_benchmark<R: std::error::Error + 'static>(
         latency_p999_ns: combined_hist.value_at_quantile(0.999),
         latency_max_ns: combined_hist.max(),
     }
+}
+
+pub fn run_benchmark_default<L, R>(
+    ops: Arc<Vec<Op>>,
+    threads: usize,
+) -> BenchmarkResult
+where
+    L: ConcurrentLL<u64, R> + Default + 'static,
+    R: std::error::Error + 'static,
+{
+    run_benchmark(L::default, ops, threads)
 }
