@@ -3,6 +3,7 @@ use std::{error::Error, fmt};
 pub mod baseline;
 pub mod coarse;
 pub mod fine;
+pub mod harris_lock_free_list;
 pub mod lazy_list;
 
 pub trait ConcurrentLL<T, R: Error>: Send + Sync {
