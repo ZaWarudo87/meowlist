@@ -1,9 +1,9 @@
-use core::fmt;
-use std::error::Error;
+use std::{error::Error, fmt};
 
 pub mod baseline;
 pub mod coarse;
 pub mod fine;
+pub mod lazy_list;
 
 pub trait ConcurrentLL<T, R: Error>: Send + Sync {
     fn insert(&self, k: u64, v: T) -> Result<(), R>;
