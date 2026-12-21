@@ -12,6 +12,7 @@ pub struct BenchmarkResult {
     pub name: String,
     pub threads: usize,
     pub initialize_time: usize,
+    pub initial_list_len: usize,
     pub fail_ops: usize,
     pub total_ops: usize,
     pub op_write_rate: f64,
@@ -111,7 +112,12 @@ impl fmt::Display for BenchmarkResult {
     }
 }
 
-pub fn run_benchmark<L, F, R>(make_list: F, ops: Arc<Vec<Op>>, threads: usize) -> BenchmarkResult
+pub fn run_benchmark<L, F, R>(
+    make_list: F,
+    ops: Arc<Vec<Op>>,
+    threads: usize,
+    initial_list_len: usize,
+) -> BenchmarkResult
 where
     L: ConcurrentLL<u64, R> + 'static,
     F: FnOnce() -> L,
@@ -206,6 +212,7 @@ where
         elapsed,
         initialize_time: initial_time,
         fail_ops,
+        initial_list_len,
         throughput_ops_sec,
         latency_min_ns: combined_hist.min(),
         latency_p50_ns: combined_hist.value_at_quantile(0.50),
@@ -216,10 +223,14 @@ where
     }
 }
 
-pub fn run_benchmark_default<L, R>(ops: Arc<Vec<Op>>, threads: usize) -> BenchmarkResult
+pub fn run_benchmark_default<L, R>(
+    ops: Arc<Vec<Op>>,
+    threads: usize,
+    initial_list_len: usize,
+) -> BenchmarkResult
 where
     L: ConcurrentLL<u64, R> + Default + 'static,
     R: std::error::Error + 'static,
 {
-    run_benchmark(L::default, ops, threads)
+    run_benchmark(L::default, ops, threads, initial_list_len)
 }

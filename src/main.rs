@@ -170,6 +170,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 },
                 Arc::clone(&ops),
                 t,
+                init_data.d.len(),
             );
             res_baseline.print_summary();
             let throughput = res_baseline.throughput_ops_sec / 1_000_000.0;
@@ -190,6 +191,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 },
                 Arc::clone(&ops),
                 t,
+                init_data.d.len(),
             );
             res_coarse.print_summary();
             let throughput = res_coarse.throughput_ops_sec / 1_000_000.0;
@@ -210,6 +212,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 },
                 Arc::clone(&ops),
                 t,
+                init_data.d.len(),
             );
             res_fine.print_summary();
             let throughput = res_fine.throughput_ops_sec / 1_000_000.0;
@@ -224,6 +227,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 move || LazyList::from_iter(init_clone.d.iter()),
                 ops.clone(),
                 t,
+                init_data.d.len(),
             );
             res_lazy_list.print_summary();
             let throughput = res_lazy_list.throughput_ops_sec / 1_000_000.0;
@@ -238,6 +242,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 move || HarrisLinkedList::from_iter(init_clone.d.iter()),
                 ops.clone(),
                 t,
+                init_data.d.len(),
             );
             res_harris_lock_free.print_summary();
             let throughput = res_harris_lock_free.throughput_ops_sec / 1_000_000.0;
@@ -370,6 +375,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut latency_p99_ns = Vec::with_capacity(n);
     let mut latency_p999_ns = Vec::with_capacity(n);
     let mut latency_max_ns = Vec::with_capacity(n);
+    let mut initial_list_len = Vec::with_capacity(n);
 
     for r in bench_results {
         name.push(r.name);
@@ -379,6 +385,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         total_ops.push(r.total_ops as u64);
         op_write_rate.push(r.op_write_rate);
         elapsed_ms.push(r.elapsed.as_micros() as u64);
+        initial_list_len.push(r.initial_list_len as u64);
         throughput_ops_sec.push(r.throughput_ops_sec);
         latency_min_ns.push(r.latency_min_ns);
         latency_p50_ns.push(r.latency_p50_ns);
@@ -392,6 +399,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Column::new("name".into(), name),
         Column::new("threads".into(), threads),
         Column::new("initialize_time_ms".into(), initialize_time_ms),
+        Column::new("initialize_list_len".into(), initial_list_len),
         Column::new("fail_ops".into(), fail_ops),
         Column::new("total_ops".into(), total_ops),
         Column::new("op_write_rate".into(), op_write_rate),
