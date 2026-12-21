@@ -11,7 +11,11 @@ use crate::workload::Op;
 pub struct BenchmarkResult {
     pub name: String,
     pub threads: usize,
+    pub initialize_time: usize,
+    pub initial_list_len: usize,
+    pub fail_ops: usize,
     pub total_ops: usize,
+    pub op_write_rate: f64,
     pub elapsed: Duration,
     pub throughput_ops_sec: f64,
     pub latency_min_ns: u64,
@@ -28,7 +32,13 @@ impl BenchmarkResult {
         println!(" Benchmark Summary: {}", self.name);
         println!("==================================================");
         println!(" Threads           : {}", self.threads);
-        println!(" Total Ops  : {}", self.total_ops);
+        println!(" Total Ops         : {}", self.total_ops);
+        println!(" Initialize time   : {} ms", self.initialize_time);
+        println!(" Fail count        : {}", self.fail_ops);
+        println!(
+            " Fail rate         : {:.2} %",
+            self.fail_ops as f64 / self.total_ops as f64 * 100.0
+        );
         println!(
             " Total Elapsed     : {:.3?} ms",
             self.elapsed.as_secs_f64() * 1000.0
@@ -106,6 +116,7 @@ pub fn run_benchmark<L, F, R>(
     make_list: F,
     ops: Arc<Vec<Op>>,
     threads: usize,
+    initial_list_len: usize,
 ) -> BenchmarkResult
 where
     L: ConcurrentLL<u64, R> + 'static,
@@ -113,10 +124,25 @@ where
     R: std::error::Error + 'static,
 {
     let total_ops = ops.len();
+    let write_ops = total_ops
+        - ops.iter().fold(
+            0,
+            |cnt, op| {
+                if let Op::Search(_) = op { cnt + 1 } else { cnt }
+            },
+        );
+
+    let op_write_rate = write_ops as f64 / total_ops as f64;
     assert!(total_ops > 0, "Op trace cannot be empty!");
     assert!(threads > 0, "Thread count must be at least 1!");
 
+    let start = Instant::now();
     let list = Arc::new(make_list());
+    let end = Instant::now();
+
+    let initial_time = end.duration_since(start).as_millis() as _;
+    let mut fail_ops = 0;
+
     let barrier = Arc::new(Barrier::new(threads + 1));
     let chunk_size = total_ops / threads;
     let mut handles = Vec::with_capacity(threads);
@@ -136,32 +162,26 @@ where
         let handle = thread::spawn(move || {
             let mut hist = Histogram::<u64>::new_with_bounds(1, 10_000_000_000, 3)
                 .expect("Failed to initialize hdrhistogram");
+            let mut fail_cnt = 0usize;
             barrier.wait();
 
             for i in start_idx..end_idx {
                 let op = &ops[i];
                 let op_start = Instant::now();
 
-                match op {
-                    Op::Search(key) => {
-                        let _ = list.search(*key);
-                    }
-                    Op::Update(key, value) => {
-                        let _ = list.update(*key, *value);
-                    }
-                    Op::Insert(key, value) => {
-                        let _ = list.insert(*key, *value);
-                    }
-                    Op::Delete(key) => {
-                        let _ = list.delete(*key);
-                    }
-                }
+                let is_succ = match op {
+                    Op::Search(key) => list.search(*key).is_ok(),
+                    Op::Update(key, value) => list.update(*key, *value).is_ok(),
+                    Op::Insert(key, value) => list.insert(*key, *value).is_ok(),
+                    Op::Delete(key) => list.delete(*key).is_ok(),
+                };
+                fail_cnt += if is_succ { 0 } else { 1 };
 
                 let elapsed_ns = op_start.elapsed().as_nanos() as u64;
                 let _ = hist.record(elapsed_ns.min(9_999_999_999));
             }
 
-            hist
+            (hist, fail_cnt)
         });
 
         handles.push(handle);
@@ -176,8 +196,9 @@ where
     for handle in handles {
         let thread_hist = handle.join().expect("Worker thread panicked!");
         combined_hist
-            .add(thread_hist)
+            .add(thread_hist.0)
             .expect("Failed to merge thread latency histograms");
+        fail_ops += thread_hist.1;
     }
 
     let elapsed = global_start.elapsed();
@@ -187,7 +208,11 @@ where
         name: list.name().to_string(),
         threads,
         total_ops,
+        op_write_rate,
         elapsed,
+        initialize_time: initial_time,
+        fail_ops,
+        initial_list_len,
         throughput_ops_sec,
         latency_min_ns: combined_hist.min(),
         latency_p50_ns: combined_hist.value_at_quantile(0.50),
@@ -201,10 +226,11 @@ where
 pub fn run_benchmark_default<L, R>(
     ops: Arc<Vec<Op>>,
     threads: usize,
+    initial_list_len: usize,
 ) -> BenchmarkResult
 where
     L: ConcurrentLL<u64, R> + Default + 'static,
     R: std::error::Error + 'static,
 {
-    run_benchmark(L::default, ops, threads)
+    run_benchmark(L::default, ops, threads, initial_list_len)
 }

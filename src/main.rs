@@ -1,19 +1,25 @@
+use meowlist::llist::harris_lock_free_list::HarrisLinkedList;
+use meowlist::llist::lazy_list::LazyList;
+use meowlist::workload::{InitData, Op};
 use plotters::prelude::*;
-use std::collections::BTreeSet;
-use std::env;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
+use std::{env, time};
 
-use meowlist::bench::run_benchmark;
-use meowlist::llist::ConcurrentLL;
+use meowlist::bench::{BenchmarkResult, run_benchmark};
 use meowlist::llist::baseline::StdLL;
 use meowlist::llist::coarse::CoarseGrainedLL;
 use meowlist::llist::fine::FineGrainedLL;
+use meowlist::llist::{ConcurrentLL, LLError};
 use meowlist::workload::dumper::load_data;
 use meowlist::workload::generator::{GeneratorConfig, generate_test_data};
+
+use chrono::prelude::*;
+use polars::prelude::*;
 
 fn detect_and_print_cpu_info() -> usize {
     let logical_cores = thread::available_parallelism()
@@ -68,7 +74,10 @@ fn detect_and_print_cpu_info() -> usize {
     if !physical_ids.is_empty() {
         println!(" Physical Cores    : {}", physical_ids.len());
     }
-    println!(" Logical Threads   : {} (Max Benchmark Concurrency)", logical_cores);
+    println!(
+        " Logical Threads   : {} (Max Benchmark Concurrency)",
+        logical_cores
+    );
     println!(" L2/L3 Cache Size  : {}", cache_size);
     println!("==================================================\n");
 
@@ -94,13 +103,16 @@ fn build_thread_counts(max_threads: usize) -> Vec<usize> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("=== Running Benchmarks & Generating Performance Plots ===\n");
-    let max_threads = std::cmp::min(detect_and_print_cpu_info(), 64);
-    let thread_counts = build_thread_counts(max_threads);
+    // let max_threads = std::cmp::min(detect_and_print_cpu_info(), 64);
+    // let thread_counts = build_thread_counts(max_threads);
+    let thread_counts = [1, 2, 4];
     println!("Scheduled Thread Counts: {:?}\n", thread_counts);
 
-    let write_ratios = vec![0.1, 0.3, 0.5, 0.7, 0.9];
+    // let write_ratios = vec![0.1, 0.3, 0.5, 0.7, 0.9];
+    let write_ratios = vec![0.01, 0.1, 0.2, 0.3, 0.5];
     let proot = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let data_dir = proot.join("test_data");
+    let bench_res_dir = proot.join("bench_res");
 
     let test_data = match load_data(&data_dir, &write_ratios) {
         Ok(data) => {
@@ -112,7 +124,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let config = GeneratorConfig {
                 output_dir: data_dir.clone(),
                 init_size: 2_000,
-                op_num: 200_000,
+                op_num: 2_000,
                 write_ratios: write_ratios.clone(),
                 generate_plots: false,
             };
@@ -124,8 +136,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let init_data = Arc::new(test_data.init_data);
     let plots_dir = proot.join("plots");
     fs::create_dir_all(&plots_dir)?;
+    fs::create_dir_all(&bench_res_dir)?;
 
-    for (&write_ratio, op_data) in write_ratios.iter().zip(test_data.ops.into_iter()) {
+    let mut bench_results = Vec::new();
+
+    for (&write_ratio, op_data) in write_ratios.iter().zip(test_data.ops) {
         let read_pct = (1.0 - write_ratio) * 100.0;
         let write_pct = write_ratio * 100.0;
         println!(
@@ -134,9 +149,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
 
         let ops = Arc::new(op_data.d);
-        let mut baseline_results = Vec::new();
+        let mut throughput_results = BTreeMap::new();
+        /* let mut baseline_results = Vec::new();
         let mut coarse_results = Vec::new();
         let mut fine_results = Vec::new();
+        let mut lazy_list_results = Vec::new();
+        let mut harris_lock_free_results = Vec::new(); */
 
         for &t in &thread_counts {
             println!("Benchmarking with {} threads...", t);
@@ -152,9 +170,15 @@ fn main() -> Result<(), Box<dyn Error>> {
                 },
                 Arc::clone(&ops),
                 t,
+                init_data.d.len(),
             );
             res_baseline.print_summary();
-            baseline_results.push(res_baseline.throughput_ops_sec / 1_000_000.0);
+            let throughput = res_baseline.throughput_ops_sec / 1_000_000.0;
+            // baseline_results.push(throughput);
+            throughput_results
+                .entry("baseline")
+                .and_modify(|curr: &mut Vec<f64>| curr.push(throughput))
+                .or_insert(Vec::from([throughput]));
 
             let init_clone = Arc::clone(&init_data);
             let res_coarse = run_benchmark(
@@ -167,9 +191,15 @@ fn main() -> Result<(), Box<dyn Error>> {
                 },
                 Arc::clone(&ops),
                 t,
+                init_data.d.len(),
             );
             res_coarse.print_summary();
-            coarse_results.push(res_coarse.throughput_ops_sec / 1_000_000.0);
+            let throughput = res_coarse.throughput_ops_sec / 1_000_000.0;
+            // coarse_results.push(throughput);
+            throughput_results
+                .entry("coarse")
+                .and_modify(|curr: &mut Vec<f64>| curr.push(throughput))
+                .or_insert(Vec::from([throughput]));
 
             let init_clone = Arc::clone(&init_data);
             let res_fine = run_benchmark(
@@ -182,17 +212,58 @@ fn main() -> Result<(), Box<dyn Error>> {
                 },
                 Arc::clone(&ops),
                 t,
+                init_data.d.len(),
             );
             res_fine.print_summary();
-            fine_results.push(res_fine.throughput_ops_sec / 1_000_000.0);
+            let throughput = res_fine.throughput_ops_sec / 1_000_000.0;
+            // fine_results.push(throughput);
+            throughput_results
+                .entry("fine")
+                .and_modify(|curr: &mut Vec<f64>| curr.push(throughput))
+                .or_insert(Vec::from([throughput]));
+
+            let init_clone = init_data.clone();
+            let res_lazy_list = run_benchmark(
+                move || LazyList::from_iter(init_clone.d.iter()),
+                ops.clone(),
+                t,
+                init_data.d.len(),
+            );
+            res_lazy_list.print_summary();
+            let throughput = res_lazy_list.throughput_ops_sec / 1_000_000.0;
+            // lazy_list_results.push(throughput);
+            throughput_results
+                .entry("lazy list")
+                .and_modify(|curr: &mut Vec<f64>| curr.push(throughput))
+                .or_insert(Vec::from([throughput]));
+
+            let init_clone = init_data.clone();
+            let res_harris_lock_free = run_benchmark(
+                move || HarrisLinkedList::from_iter(init_clone.d.iter()),
+                ops.clone(),
+                t,
+                init_data.d.len(),
+            );
+            res_harris_lock_free.print_summary();
+            let throughput = res_harris_lock_free.throughput_ops_sec / 1_000_000.0;
+            throughput_results
+                .entry("HarrisLinkedList")
+                .and_modify(|curr: &mut Vec<f64>| curr.push(throughput))
+                .or_insert(Vec::from([throughput]));
+
+            bench_results.push(res_baseline);
+            bench_results.push(res_coarse);
+            bench_results.push(res_fine);
+            bench_results.push(res_lazy_list);
+            bench_results.push(res_harris_lock_free);
         }
 
-        let max_val = baseline_results
-            .iter()
-            .chain(&coarse_results)
-            .chain(&fine_results)
+        let max_val = throughput_results
+            .values()
+            .flatten()
             .cloned()
-            .fold(0.0_f64, f64::max)
+            .reduce(f64::max)
+            .unwrap()
             .max(0.05)
             * 1.25;
 
@@ -206,9 +277,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             max_val: f64,
             caption: &str,
             thread_counts: &[usize],
-            baseline_results: &[f64],
+            results: &BTreeMap<&str, Vec<f64>>,
+            /* baseline_results: &[f64],
             coarse_results: &[f64],
-            fine_results: &[f64],
+            fine_results: &[f64], */
         ) -> Result<(), Box<dyn Error>>
         where
             DB::ErrorType: 'static,
@@ -232,76 +304,34 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .y_desc("Throughput (M Ops/sec)")
                 .draw()?;
 
-            let baseline_pts: Vec<(i32, f64)> = thread_counts
-                .iter()
-                .zip(baseline_results.iter())
-                .map(|(&t, &ops)| (t as i32, ops))
-                .collect();
-            chart
-                .draw_series(LineSeries::new(
-                    baseline_pts.clone(),
-                    ShapeStyle::from(&RED).stroke_width(2),
-                ))?
-                .label("Std-LinkedList + Mutex (Baseline)")
-                .legend(|(x, y)| {
-                    PathElement::new(vec![(x, y), (x + 20, y)], ShapeStyle::from(&RED).stroke_width(2))
-                });
-            chart.draw_series(
-                baseline_pts
-                    .into_iter()
-                    .map(|pt| Circle::new(pt, 4, RED.filled())),
-            )?;
-
-            let coarse_pts: Vec<(i32, f64)> = thread_counts
-                .iter()
-                .zip(coarse_results.iter())
-                .map(|(&t, &ops)| (t as i32, ops))
-                .collect();
-            chart
-                .draw_series(LineSeries::new(
-                    coarse_pts.clone(),
-                    ShapeStyle::from(&GREEN).stroke_width(2),
-                ))?
-                .label("Coarse-Grained RWLock")
-                .legend(|(x, y)| {
-                    PathElement::new(
-                        vec![(x, y), (x + 20, y)],
-                        ShapeStyle::from(&GREEN).stroke_width(2),
-                    )
-                });
-            chart.draw_series(
-                coarse_pts
-                    .into_iter()
-                    .map(|pt| Circle::new(pt, 4, GREEN.filled())),
-            )?;
-
-            let fine_pts: Vec<(i32, f64)> = thread_counts
-                .iter()
-                .zip(fine_results.iter())
-                .map(|(&t, &ops)| (t as i32, ops))
-                .collect();
-            chart
-                .draw_series(LineSeries::new(
-                    fine_pts.clone(),
-                    ShapeStyle::from(&BLUE).stroke_width(3),
-                ))?
-                .label("Fine-Grained Hand-over-Hand")
-                .legend(|(x, y)| {
-                    PathElement::new(
-                        vec![(x, y), (x + 20, y)],
-                        ShapeStyle::from(&BLUE).stroke_width(3),
-                    )
-                });
-            chart.draw_series(
-                fine_pts
-                    .into_iter()
-                    .map(|pt| Circle::new(pt, 4, BLUE.filled())),
-            )?;
+            let len = results.len();
+            // let mut colors = Vec::new();
+            for (idx, (name, result)) in results.iter().enumerate() {
+                let color = HSLColor(idx as f64 / len as f64, 1.0, 0.5);
+                let pts: Vec<(i32, f64)> = thread_counts
+                    .iter()
+                    .zip(result.iter())
+                    .map(|(&t, &ops)| (t as i32, ops))
+                    .collect();
+                chart
+                    .draw_series(LineSeries::new(
+                        pts.clone(),
+                        ShapeStyle::from(color).stroke_width(2),
+                    ))?
+                    .label(*name)
+                    .legend(move |(x, y)| {
+                        PathElement::new(
+                            vec![(x, y), (x + 20, y)],
+                            ShapeStyle::from(color).stroke_width(2),
+                        )
+                    });
+                chart.draw_series(pts.into_iter().map(|pt| Circle::new(pt, 4, RED.filled())))?;
+            }
 
             chart
                 .configure_series_labels()
-                .background_style(&WHITE.mix(0.85))
-                .border_style(&BLACK)
+                .background_style(WHITE.mix(0.85))
+                .border_style(BLACK)
                 .position(SeriesLabelPosition::UpperRight)
                 .draw()?;
 
@@ -315,9 +345,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             max_val,
             &caption,
             &thread_counts,
-            &baseline_results,
-            &coarse_results,
-            &fine_results,
+            &throughput_results,
         )?;
         println!("Successfully generated plot at {}!", png_path.display());
 
@@ -327,12 +355,70 @@ fn main() -> Result<(), Box<dyn Error>> {
             max_val,
             &caption,
             &thread_counts,
-            &baseline_results,
-            &coarse_results,
-            &fine_results,
+            &throughput_results,
         )?;
         println!("Successfully generated plot at {}!", svg_path.display());
     }
+
+    let n = bench_results.len();
+    let mut name = Vec::with_capacity(n);
+    let mut threads = Vec::with_capacity(n);
+    let mut initialize_time_ms = Vec::with_capacity(n);
+    let mut fail_ops = Vec::with_capacity(n);
+    let mut total_ops = Vec::with_capacity(n);
+    let mut op_write_rate = Vec::with_capacity(n);
+    let mut elapsed_ms = Vec::with_capacity(n);
+    let mut throughput_ops_sec = Vec::with_capacity(n);
+    let mut latency_min_ns = Vec::with_capacity(n);
+    let mut latency_p50_ns = Vec::with_capacity(n);
+    let mut latency_p90_ns = Vec::with_capacity(n);
+    let mut latency_p99_ns = Vec::with_capacity(n);
+    let mut latency_p999_ns = Vec::with_capacity(n);
+    let mut latency_max_ns = Vec::with_capacity(n);
+    let mut initial_list_len = Vec::with_capacity(n);
+
+    for r in bench_results {
+        name.push(r.name);
+        threads.push(r.threads as u64);
+        initialize_time_ms.push(r.initialize_time as u64);
+        fail_ops.push(r.fail_ops as u64);
+        total_ops.push(r.total_ops as u64);
+        op_write_rate.push(r.op_write_rate);
+        elapsed_ms.push(r.elapsed.as_micros() as u64);
+        initial_list_len.push(r.initial_list_len as u64);
+        throughput_ops_sec.push(r.throughput_ops_sec);
+        latency_min_ns.push(r.latency_min_ns);
+        latency_p50_ns.push(r.latency_p50_ns);
+        latency_p90_ns.push(r.latency_p90_ns);
+        latency_p99_ns.push(r.latency_p99_ns);
+        latency_p999_ns.push(r.latency_p999_ns);
+        latency_max_ns.push(r.latency_max_ns);
+    }
+
+    let mut df = DataFrame::new_infer_height(vec![
+        Column::new("name".into(), name),
+        Column::new("threads".into(), threads),
+        Column::new("initialize_time_ms".into(), initialize_time_ms),
+        Column::new("initialize_list_len".into(), initial_list_len),
+        Column::new("fail_ops".into(), fail_ops),
+        Column::new("total_ops".into(), total_ops),
+        Column::new("op_write_rate".into(), op_write_rate),
+        Column::new("elapsed_ms".into(), elapsed_ms),
+        Column::new("throughput_ops_sec".into(), throughput_ops_sec),
+        Column::new("latency_min_ns".into(), latency_min_ns),
+        Column::new("latency_p50_ns".into(), latency_p50_ns),
+        Column::new("latency_p90_ns".into(), latency_p90_ns),
+        Column::new("latency_p99_ns".into(), latency_p99_ns),
+        Column::new("latency_p999_ns".into(), latency_p999_ns),
+        Column::new("latency_max_ns".into(), latency_max_ns),
+    ])
+    .unwrap();
+
+    let time = chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S").to_string();
+    let file_name = bench_res_dir.join(format!("linked_list_test-{}.parquet", time));
+    println!("Save data to {}", file_name.to_str().unwrap());
+    let mut file = fs::File::create(file_name)?;
+    ParquetWriter::new(&mut file).finish(&mut df)?;
 
     Ok(())
 }
