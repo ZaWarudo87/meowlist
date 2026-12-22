@@ -103,13 +103,13 @@ fn build_thread_counts(max_threads: usize) -> Vec<usize> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("=== Running Benchmarks & Generating Performance Plots ===\n");
-    // let max_threads = std::cmp::min(detect_and_print_cpu_info(), 64);
-    // let thread_counts = build_thread_counts(max_threads);
-    let thread_counts = [1, 2, 4];
+    let max_threads = std::cmp::min(detect_and_print_cpu_info(), 64);
+    let thread_counts = build_thread_counts(max_threads);
+    // let thread_counts = [1, 2, 4];
     println!("Scheduled Thread Counts: {:?}\n", thread_counts);
 
     // let write_ratios = vec![0.1, 0.3, 0.5, 0.7, 0.9];
-    let write_ratios = vec![0.01, 0.1, 0.2, 0.3, 0.5];
+    let write_ratios = vec![0.01, 0.1, 0.2, 0.3, 0.5, 0.9];
     let proot = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let data_dir = proot.join("test_data");
     let bench_res_dir = proot.join("bench_res");
