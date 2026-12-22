@@ -1,5 +1,4 @@
 use std::{
-    cell::UnsafeCell,
     fmt::{self, Debug, Display},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -23,20 +22,26 @@ pub struct Iter<'a, T> {
 impl<'a, T> Iterator for Iter<'a, T> {
     type Item = (&'a u64, &'a T);
     fn next(&mut self) -> Option<Self::Item> {
-        let curr_node = unsafe { self.curr.as_ref() }.unwrap();
-        match &curr_node.elem {
-            NodeKind::Elem { key, value } => {
-                self.curr = curr_node.next.load(Ordering::Relaxed, self.guard);
-                Some((key, unsafe { &*value.get() }))
+        loop {
+            let curr_node = unsafe { self.curr.as_ref() }.unwrap();
+            match &curr_node.elem {
+                NodeKind::Elem { key, value } => {
+                    self.curr = curr_node.next.load(Ordering::Acquire, self.guard);
+                    if curr_node.mark.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    let val_ptr = value.load(Ordering::Acquire, self.guard);
+                    return Some((key, unsafe { val_ptr.as_ref() }.unwrap()));
+                }
+                NodeKind::Head => panic!("This should not happened"),
+                NodeKind::Tail => return None,
             }
-            NodeKind::Head => panic!("This should not happened"),
-            NodeKind::Tail => None,
         }
     }
 }
 
 enum NodeKind<T: Sized> {
-    Elem { key: u64, value: UnsafeCell<T> },
+    Elem { key: u64, value: Atomic<T> },
     Head,
     Tail,
 }
@@ -48,8 +53,18 @@ struct Node<T: Sized> {
     lock: AtomicBool,
 }
 
-unsafe impl<T> Sync for Node<T> {}
-unsafe impl<T> Send for Node<T> {}
+impl<T: Sized> Drop for Node<T> {
+    fn drop(&mut self) {
+        if let NodeKind::Elem { value, .. } = &mut self.elem {
+            let old = std::mem::replace(value, Atomic::null());
+            unsafe {
+                if let Some(owned) = old.try_into_owned() {
+                    drop(owned);
+                }
+            }
+        }
+    }
+}
 
 struct LockGuard<'a> {
     lock: &'a AtomicBool,
@@ -57,11 +72,7 @@ struct LockGuard<'a> {
 
 impl Drop for LockGuard<'_> {
     fn drop(&mut self) {
-        while self
-            .lock
-            .compare_exchange(true, false, Ordering::Release, Ordering::Relaxed)
-            .is_err()
-        {}
+        self.lock.store(false, Ordering::Release);
     }
 }
 
@@ -168,16 +179,6 @@ where
     }
 }
 
-enum ScanResult<'a, T> {
-    Ok {
-        prev: Shared<'a, Node<T>>,
-        curr: Shared<'a, Node<T>>,
-    },
-    Tail {
-        curr: Shared<'a, Node<T>>,
-    },
-}
-
 impl<T: Clone> LazyList<T> {
     pub fn new() -> Self {
         let tail = NodePtr::new(Node {
@@ -195,41 +196,24 @@ impl<T: Clone> LazyList<T> {
         Self { head }
     }
 
-    fn scan<'a>(&self, target_key: u64, guard: &'a Guard) -> ScanResult<'a, T> {
-        let local_guard = &epoch::pin();
-
-        let mut prev = &self.head;
-        let mut curr = {
-            let prev_node = prev.load(Ordering::SeqCst, local_guard);
-            &unsafe { prev_node.as_ref() }.unwrap().next
-        };
+    fn scan<'a>(
+        &self,
+        target_key: u64,
+        guard: &'a Guard,
+    ) -> (Shared<'a, Node<T>>, Shared<'a, Node<T>>) {
+        let mut prev = self.head.load(Ordering::Acquire, guard);
+        let prev_node = unsafe { prev.as_ref() }.unwrap();
+        let mut curr = prev_node.next.load(Ordering::Acquire, guard);
 
         loop {
-            let curr_ptr = curr.load(Ordering::SeqCst, local_guard);
-
-            if curr_ptr.is_null() {
-                break ScanResult::Tail {
-                    curr: prev.load(Ordering::SeqCst, guard),
-                };
-            }
-
-            let curr_node = unsafe { curr_ptr.as_ref() }.unwrap();
-
+            let curr_node = unsafe { curr.as_ref() }.unwrap();
             match &curr_node.elem {
-                NodeKind::Elem { key, value: _ } if target_key <= *key => {
-                    break ScanResult::Ok {
-                        prev: prev.load(Ordering::SeqCst, guard),
-                        curr: curr.load(Ordering::SeqCst, guard),
-                    };
-                }
-                NodeKind::Elem { key: _, value: _ } => {
+                NodeKind::Elem { key, .. } if *key < target_key => {
                     prev = curr;
-                    curr = &curr_node.next;
+                    curr = curr_node.next.load(Ordering::Acquire, guard);
                 }
-                NodeKind::Tail => {
-                    break ScanResult::Tail {
-                        curr: prev.load(Ordering::SeqCst, guard),
-                    };
+                NodeKind::Elem { .. } | NodeKind::Tail => {
+                    return (prev, curr);
                 }
                 NodeKind::Head => {
                     panic!("Get 'Head' node at place other than 1st! This should not happened")
@@ -238,12 +222,24 @@ impl<T: Clone> LazyList<T> {
         }
     }
 
+    fn validate<'a>(
+        prev: Shared<'a, Node<T>>,
+        curr: Shared<'a, Node<T>>,
+        guard: &'a Guard,
+    ) -> bool {
+        let prev_node = unsafe { prev.as_ref() }.unwrap();
+        let curr_node = unsafe { curr.as_ref() }.unwrap();
+        !prev_node.mark.load(Ordering::Acquire)
+            && !curr_node.mark.load(Ordering::Acquire)
+            && prev_node.next.load(Ordering::Acquire, guard) == curr
+    }
+
     fn iter<'a>(&self, guard: &'a Guard) -> Iter<'a, T> {
-        let head = self.head.load(Ordering::Relaxed, guard);
+        let head = self.head.load(Ordering::Acquire, guard);
         let curr = unsafe { head.as_ref() }
             .unwrap()
             .next
-            .load(Ordering::Relaxed, guard);
+            .load(Ordering::Acquire, guard);
         Iter { curr, guard }
     }
 }
@@ -258,9 +254,11 @@ impl<T: Sized> Node<T> {
     fn lock(&self) -> LockGuard<'_> {
         while self
             .lock
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
-        {}
+        {
+            std::hint::spin_loop();
+        }
         LockGuard { lock: &self.lock }
     }
 }
@@ -279,142 +277,97 @@ impl<T: Sized + Clone + Send + Sync + fmt::Debug> Display for LazyList<T> {
 impl<T: Sized + Clone + Send + Sync> ConcurrentLL<T, Error> for LazyList<T> {
     fn insert(&self, k: u64, v: T) -> Result<(), Error> {
         let guard = &epoch::pin();
-        let (curr_node, _) = match self.scan(k, guard) {
-            ScanResult::Ok { prev, curr } => {
-                let curr_node = unsafe { curr.as_ref() }.unwrap();
-                let prev_node = unsafe { prev.as_ref() }.unwrap();
-                let curr_lock = curr_node.lock();
-                let prev_lock = prev_node.lock();
-
-                if let NodeKind::Elem { key, value: _ } = &unsafe { curr.as_ref() }.unwrap().elem {
-                    match k.cmp(key) {
-                        std::cmp::Ordering::Less => (curr_node, curr_lock),
-                        std::cmp::Ordering::Equal => {
-                            return Err(Error::from(super::ErrorKind::Duplicate(k)));
-                        }
-                        std::cmp::Ordering::Greater => (prev_node, prev_lock),
-                    }
-                } else {
-                    panic!("Current node must be 'Elem'! This should not happened");
-                }
-            }
-            ScanResult::Tail { curr } => {
-                let node = unsafe { curr.as_ref() }.unwrap();
-                (node, node.lock())
-            }
-        };
-
-        if curr_node.mark.load(Ordering::SeqCst) {
-            return Err(Error::from(super::ErrorKind::Delete(k)));
-        }
-
-        let mut new_node = Owned::new(Node {
-            elem: NodeKind::Elem {
-                key: k,
-                value: UnsafeCell::new(v),
-            },
-            next: Atomic::null(),
-            mark: AtomicBool::default(),
-            lock: AtomicBool::default(),
-        });
-
         loop {
-            let current_node_next = curr_node.next.load(Ordering::Acquire, guard);
-            new_node.next.store(current_node_next, Ordering::Relaxed);
+            let (prev, curr) = self.scan(k, guard);
+            let prev_node = unsafe { prev.as_ref() }.unwrap();
+            let curr_node = unsafe { curr.as_ref() }.unwrap();
+            let _prev_lock = prev_node.lock();
+            let _curr_lock = curr_node.lock();
 
-            match curr_node.next.compare_exchange(
-                current_node_next,
-                new_node,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-                guard,
-            ) {
-                Ok(_) => break Ok(()),
-                Err(e) => new_node = e.new,
+            if !Self::validate(prev, curr, guard) {
+                continue;
             }
+
+            if let NodeKind::Elem { key, .. } = &curr_node.elem
+                && *key == k
+            {
+                return Err(Error::from(super::ErrorKind::Duplicate(k)));
+            }
+
+            let new_node = Owned::new(Node {
+                elem: NodeKind::Elem {
+                    key: k,
+                    value: Atomic::new(v),
+                },
+                next: Atomic::from(curr),
+                mark: AtomicBool::new(false),
+                lock: AtomicBool::new(false),
+            });
+            prev_node.next.store(new_node, Ordering::Release);
+            return Ok(());
         }
     }
 
     fn update(&self, k: u64, v: T) -> Result<(), Error> {
         let guard = &epoch::pin();
-        let ScanResult::Ok { prev: _, curr } = self.scan(k, guard) else {
-            return Err(Error::not_found(k));
-        };
-        let node = unsafe { curr.as_ref() }.unwrap();
+        let (_, curr) = self.scan(k, guard);
+        let curr_node = unsafe { curr.as_ref() }.unwrap();
 
-        let _ = node.lock();
-        match &node.elem {
+        match &curr_node.elem {
             NodeKind::Elem { key, value } if *key == k => {
-                *unsafe { &mut *value.get() } = v;
+                let _curr_lock = curr_node.lock();
+                if curr_node.mark.load(Ordering::Acquire) {
+                    return Err(Error::from(super::ErrorKind::Update(k)));
+                }
+                let old = value.swap(Owned::new(v), Ordering::AcqRel, guard);
+                unsafe { guard.defer_destroy(old) };
                 Ok(())
             }
-            _ => Err(Error::not_found(k)),
+            _ => Err(Error::from(super::ErrorKind::Update(k))),
         }
     }
 
     fn search(&self, k: u64) -> Result<T, Error> {
         let guard = &epoch::pin();
-        let ScanResult::Ok { prev: _, curr } = self.scan(k, guard) else {
-            return Err(Error::not_found(k));
-        };
+        let (_, curr) = self.scan(k, guard);
         let curr_node = unsafe { curr.as_ref() }.unwrap();
 
         match &curr_node.elem {
             NodeKind::Elem { key, value }
-                if !curr_node.mark.load(Ordering::Acquire) && *key == k =>
+                if *key == k && !curr_node.mark.load(Ordering::Acquire) =>
             {
-                Ok(unsafe { &*value.get() }.clone())
+                let val_ptr = value.load(Ordering::Acquire, guard);
+                Ok(unsafe { val_ptr.as_ref() }.unwrap().clone())
             }
-            _ => Err(Error::from(super::LLError::new(
-                super::ErrorKind::NotFound(k),
-            ))),
+            _ => Err(Error::not_found(k)),
         }
     }
 
     fn delete(&self, k: u64) -> Result<(), Error> {
         let guard = &epoch::pin();
         loop {
-            let ScanResult::Ok { prev, curr } = self.scan(k, guard) else {
-                break Err(Error::not_found(k));
-            };
-
-            let curr_node = unsafe { curr.as_ref() }.unwrap();
+            let (prev, curr) = self.scan(k, guard);
             let prev_node = unsafe { prev.as_ref() }.unwrap();
+            let curr_node = unsafe { curr.as_ref() }.unwrap();
+            let prev_lock = prev_node.lock();
+            let curr_lock = curr_node.lock();
 
-            if let NodeKind::Elem { key, value: _ } = &curr_node.elem
-                && *key != k
-            {
-                break Err(Error::not_found(k));
+            if !Self::validate(prev, curr, guard) {
+                continue;
             }
 
-            curr_node
-                .mark
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                .map_err(|_| Error::from(super::ErrorKind::Delete(k)))?;
-
-            let (curr_lock, _) = (curr_node.lock(), prev_node.lock());
-
-            let current_node_next = curr_node.next.load(Ordering::SeqCst, guard);
-            match prev_node.next.compare_exchange(
-                curr,
-                current_node_next,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-                guard,
-            ) {
-                Ok(_) => {
+            match &curr_node.elem {
+                NodeKind::Elem { key, .. } if *key == k => {
+                    curr_node.mark.store(true, Ordering::Release);
+                    let next = curr_node.next.load(Ordering::Acquire, guard);
+                    prev_node.next.store(next, Ordering::Release);
                     drop(curr_lock);
-                    let _ = curr_node;
-
+                    drop(prev_lock);
                     unsafe { guard.defer_destroy(curr) };
-                    break Ok(());
+                    return Ok(());
                 }
-                Err(_) =>
-                /* panic!(
-                    "Next pointer of 'Prev' node isn't 'Curr' node! This should not happened"
-                ) */
-                {
-                    continue;
+                _ => {
+                    return Err(Error::from(super::ErrorKind::Delete(k)));
                 }
             }
         }
@@ -427,15 +380,14 @@ impl<T: Sized + Clone + Send + Sync> ConcurrentLL<T, Error> for LazyList<T> {
 
 impl<T> Drop for LazyList<T> {
     fn drop(&mut self) {
-        let mut curr = &self.head;
-        let guard = &epoch::pin();
-        loop {
-            let curr_node = curr.load(Ordering::Relaxed, guard);
-            if curr_node.is_null() {
-                break;
+        unsafe {
+            let guard = epoch::unprotected();
+            let mut curr = self.head.load(Ordering::Relaxed, guard);
+            while !curr.is_null() {
+                let owned = curr.into_owned();
+                curr = owned.next.load(Ordering::Relaxed, guard);
+                drop(owned);
             }
-            curr = &unsafe { curr_node.as_ref() }.unwrap().next;
-            unsafe { guard.defer_destroy(curr_node) };
         }
     }
 }

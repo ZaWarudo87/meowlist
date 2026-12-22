@@ -44,34 +44,66 @@ impl StdLL {
 impl ConcurrentLL<u64, Error> for StdLL {
     fn insert(&self, k: u64, v: u64) -> Result<(), Error> {
         let mut ll = self.ll.lock().unwrap();
-        if ll.iter().any(|(key, _)| *key == k) {
-            return Err(Error(ErrorKind::Duplicate(k)));
+        let mut pos = 0;
+        for (key, _) in ll.iter() {
+            if *key == k {
+                return Err(Error(ErrorKind::Duplicate(k)));
+            }
+            if *key > k {
+                break;
+            }
+            pos += 1;
         }
-        ll.push_back((k, v));
+        if pos == ll.len() {
+            ll.push_back((k, v));
+        } else {
+            let mut tail = ll.split_off(pos);
+            ll.push_back((k, v));
+            ll.append(&mut tail);
+        }
         Ok(())
     }
 
     fn update(&self, k: u64, v: u64) -> Result<(), Error> {
         let mut ll = self.ll.lock().unwrap();
-        if let Some((_, val)) = ll.iter_mut().find(|(i, _)| *i == k) {
-            *val = v;
-            Ok(())
-        } else {
-            Err(Error(ErrorKind::Update(k)))
+        for (i, val) in ll.iter_mut() {
+            if *i == k {
+                *val = v;
+                return Ok(());
+            }
+            if *i > k {
+                break;
+            }
         }
+        Err(Error(ErrorKind::Update(k)))
     }
 
     fn search(&self, k: u64) -> Result<u64, Error> {
         let ll = self.ll.lock().unwrap();
-        ll.iter()
-            .find(|(key, _)| *key == k)
-            .ok_or(Error(ErrorKind::NotFound(k)))
-            .map(|(_, v)| *v)
+        for (key, v) in ll.iter() {
+            if *key == k {
+                return Ok(*v);
+            }
+            if *key > k {
+                break;
+            }
+        }
+        Err(Error(ErrorKind::NotFound(k)))
     }
 
     fn delete(&self, k: u64) -> Result<(), Error> {
         let mut ll = self.ll.lock().unwrap();
-        if let Some(pos) = ll.iter().position(|(i, _)| *i == k) {
+        let mut pos = None;
+        for (idx, (i, _)) in ll.iter().enumerate() {
+            if *i == k {
+                pos = Some(idx);
+                break;
+            }
+            if *i > k {
+                break;
+            }
+        }
+        if let Some(pos) = pos {
             let mut idx = ll.split_off(pos);
             idx.pop_front();
             ll.append(&mut idx);

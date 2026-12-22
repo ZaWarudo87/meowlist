@@ -1,5 +1,5 @@
 use std::fmt::{self, Display};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 use super::{ConcurrentLL, ErrorKind, LLError};
 use crate::workload::Elem;
@@ -7,31 +7,32 @@ use crossbeam_epoch::{self as epoch, Atomic, Guard, Owned, Shared};
 
 type AtomicNodePtr<T> = Atomic<Node<T>>;
 struct Node<T: Sized + Eq + PartialEq> {
-    mark: AtomicBool,
     val: NodeType<T>,
     next: AtomicNodePtr<T>,
 }
 
-#[derive(PartialEq, Eq)]
 enum NodeType<T: Sized + Eq + PartialEq> {
     Head,
     Tail,
-    Elem { key: u64, value: T },
+    Elem { key: u64, value: Atomic<T> },
+}
+
+impl<T: Sized + Eq + PartialEq> Drop for Node<T> {
+    fn drop(&mut self) {
+        if let NodeType::Elem { value, .. } = &mut self.val {
+            let old = std::mem::replace(value, Atomic::null());
+            unsafe {
+                if let Some(owned) = old.try_into_owned() {
+                    drop(owned);
+                }
+            }
+        }
+    }
 }
 
 pub struct Iter<'a, T: Eq + PartialEq> {
     guard: &'a epoch::Guard,
     curr: Shared<'a, Node<T>>,
-}
-enum FindResult<'a, T: Eq + PartialEq> {
-    Tail {
-        curr: Shared<'a, Node<T>>,
-        tail: Shared<'a, Node<T>>,
-    },
-    Ok {
-        left: Shared<'a, Node<T>>,
-        right: Shared<'a, Node<T>>,
-    },
 }
 
 pub struct HarrisLinkedList<T: Sized + Eq + PartialEq> {
@@ -41,150 +42,100 @@ pub struct HarrisLinkedList<T: Sized + Eq + PartialEq> {
 impl<'a, T: Eq + PartialEq> Iterator for Iter<'a, T> {
     type Item = (&'a u64, &'a T);
     fn next(&mut self) -> Option<Self::Item> {
-        let curr_node = unsafe { self.curr.as_ref() }.unwrap();
-        match &curr_node.val {
-            NodeType::Elem { key, value } => {
-                self.curr = curr_node.next.load(Ordering::Relaxed, self.guard);
-                Some((key, value))
+        loop {
+            let curr_ptr = self.curr.with_tag(0);
+            let curr_node = unsafe { curr_ptr.as_ref() }.unwrap();
+            let next_ptr = curr_node.next.load(Ordering::Acquire, self.guard);
+            match &curr_node.val {
+                NodeType::Elem { key, value } => {
+                    self.curr = next_ptr.with_tag(0);
+                    if next_ptr.tag() == 1 {
+                        continue;
+                    }
+                    let val_ptr = value.load(Ordering::Acquire, self.guard);
+                    return Some((key, unsafe { val_ptr.as_ref() }.unwrap()));
+                }
+                NodeType::Head => panic!("This should not happened"),
+                NodeType::Tail => return None,
             }
-            NodeType::Head => panic!("This should not happened"),
-            NodeType::Tail => None,
         }
-    }
-}
-
-impl<T: Sized + Eq + PartialEq> Node<T> {
-    fn try_mark(&self) -> Result<bool, bool> {
-        self.mark
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::Relaxed)
-    }
-
-    fn is_marked(&self) -> bool {
-        self.mark.load(Ordering::Relaxed)
     }
 }
 
 impl<T: Sized + Eq + PartialEq> HarrisLinkedList<T> {
     pub fn new() -> Self {
         let tail = Atomic::new(Node {
-            mark: AtomicBool::default(),
             val: NodeType::Tail,
             next: Atomic::null(),
         });
         let head = Atomic::new(Node {
-            mark: AtomicBool::default(),
             val: NodeType::Head,
             next: tail,
         });
         Self { head }
     }
 
-    fn find<'a>(&self, key: u64, guard: &'a Guard) -> FindResult<'a, T> {
-        loop {
-            let (left, left_next, right) = {
-                let mut curr = &self.head;
-                let (mut left, mut left_next) = {
-                    let curr_node =
-                        unsafe { curr.load(Ordering::Acquire, guard).as_ref() }.unwrap();
-                    let next_node_ptr = curr_node.next.load(Ordering::Relaxed, guard);
-                    (curr.load(Ordering::Relaxed, guard), next_node_ptr)
-                };
-
-                loop {
-                    let curr_ptr = curr.load(Ordering::Acquire, guard);
-                    let curr_node = unsafe { curr_ptr.as_ref() }.unwrap();
-                    let next_ptr = curr_node.next.load(Ordering::Relaxed, guard);
-                    let is_mark = curr_node.is_marked();
-
-                    match &curr_node.val {
-                        NodeType::Tail => {
-                            break (left, left_next, curr_ptr);
-                        }
-                        NodeType::Elem {
-                            key: node_key,
-                            value,
-                        } if *node_key >= key => {
-                            if is_mark {
-                                curr = &curr_node.next;
-                            } else {
-                                break (left, left_next, curr_ptr);
-                            }
-                        }
-                        _ => {
-                            if !is_mark {
-                                left = curr_ptr;
-                                left_next = next_ptr;
-                            }
-                            curr = &curr_node.next;
-                        }
-                    }
-                }
-            };
-
-            let right_node = unsafe { right.as_ref() }.unwrap();
-            let left_node = unsafe { left.as_ref() }.unwrap();
-
-            if left_next == right {
-                match &right_node.val {
-                    NodeType::Head | NodeType::Elem { key: _, value: _ }
-                        if right_node.is_marked() =>
-                    {
-                        continue;
-                    }
-                    NodeType::Tail => {
-                        break FindResult::Tail {
-                            curr: left,
-                            tail: right,
-                        };
-                    }
-                    NodeType::Head | NodeType::Elem { key: _, value: _ } => {
-                        break FindResult::Ok { left, right };
-                    }
-                }
+    fn find<'a>(&self, key: u64, guard: &'a Guard) -> (Shared<'a, Node<T>>, Shared<'a, Node<T>>) {
+        'retry: loop {
+            let mut prev = self.head.load(Ordering::Acquire, guard).with_tag(0);
+            let mut prev_node = unsafe { prev.as_ref() }.unwrap();
+            let mut curr = prev_node.next.load(Ordering::Acquire, guard);
+            if curr.tag() == 1 {
+                continue 'retry;
             }
 
-            if left_node
-                .next
-                .compare_exchange(left_next, right, Ordering::AcqRel, Ordering::Relaxed, guard)
-                .is_ok()
-            {
-                let mut to_be_destroy = left_next;
-                while !to_be_destroy.is_null() && to_be_destroy != right {
-                    let next = unsafe { to_be_destroy.as_ref() }
-                        .unwrap()
+            loop {
+                let curr_clean = curr.with_tag(0);
+                let curr_node = unsafe { curr_clean.as_ref() }.unwrap();
+                let curr_next = curr_node.next.load(Ordering::Acquire, guard);
+
+                if curr_next.tag() == 1 {
+                    if prev_node
                         .next
-                        .load(Ordering::Relaxed, guard);
-                    unsafe { guard.defer_destroy(to_be_destroy) };
-                    to_be_destroy = next;
+                        .compare_exchange(
+                            curr_clean,
+                            curr_next.with_tag(0),
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                            guard,
+                        )
+                        .is_ok()
+                    {
+                        unsafe { guard.defer_destroy(curr_clean) };
+                        curr = curr_next.with_tag(0);
+                        continue;
+                    } else {
+                        continue 'retry;
+                    }
                 }
 
-                match &right_node.val {
-                    NodeType::Head | NodeType::Elem { key: _, value: _ }
-                        if right_node.is_marked() =>
-                    {
-                        continue;
+                match &curr_node.val {
+                    NodeType::Tail => return (prev, curr_clean),
+                    NodeType::Elem { key: node_key, .. } if *node_key >= key => {
+                        return (prev, curr_clean);
                     }
-                    NodeType::Tail if left_node.is_marked() => continue,
-
-                    NodeType::Tail => {
-                        break FindResult::Tail {
-                            curr: left,
-                            tail: right,
-                        };
+                    NodeType::Elem { .. } => {
+                        prev = curr_clean;
+                        prev_node = curr_node;
+                        curr = curr_next;
                     }
-                    NodeType::Head | NodeType::Elem { key: _, value: _ } => {
-                        break FindResult::Ok { left, right };
-                    }
+                    NodeType::Head => panic!("This shouldn't happened"),
                 }
             }
         }
     }
 
     pub fn iter<'a>(&self, guard: &'a Guard) -> Iter<'a, T> {
-        let head_node = unsafe { self.head.load(Ordering::Relaxed, guard).as_ref() }.unwrap();
+        let head_node = unsafe {
+            self.head
+                .load(Ordering::Acquire, guard)
+                .with_tag(0)
+                .as_ref()
+        }
+        .unwrap();
         Iter {
             guard,
-            curr: head_node.next.load(Ordering::Relaxed, guard),
+            curr: head_node.next.load(Ordering::Acquire, guard).with_tag(0),
         }
     }
 }
@@ -257,14 +208,15 @@ impl<'a> FromIterator<&'a Elem> for HarrisLinkedList<u64> {
 
 impl<T: Eq + PartialEq> Drop for HarrisLinkedList<T> {
     fn drop(&mut self) {
-        let guard = &epoch::pin();
-        let mut curr = self.head.load(Ordering::Relaxed, guard);
+        unsafe {
+            let guard = epoch::unprotected();
+            let mut curr = self.head.load(Ordering::Relaxed, guard).with_tag(0);
 
-        while !curr.is_null() {
-            let curr_node = unsafe { curr.as_ref() }.unwrap();
-            let destroy = curr;
-            curr = curr_node.next.load(Ordering::Relaxed, guard);
-            unsafe { guard.defer_destroy(destroy) };
+            while !curr.is_null() {
+                let owned = curr.into_owned();
+                curr = owned.next.load(Ordering::Relaxed, guard).with_tag(0);
+                drop(owned);
+            }
         }
     }
 }
@@ -286,105 +238,120 @@ impl<T: Clone + Send + Sync + Sized + Eq + PartialEq> ConcurrentLL<T, LLError>
     fn insert(&self, k: u64, v: T) -> Result<(), LLError> {
         let guard = &epoch::pin();
         let mut new_node = Owned::new(Node {
-            mark: AtomicBool::default(),
-            val: NodeType::Elem { key: k, value: v },
+            val: NodeType::Elem {
+                key: k,
+                value: Atomic::new(v),
+            },
             next: Atomic::null(),
         });
 
         loop {
-            let (curr, curr_next) = match self.find(k, guard) {
-                FindResult::Ok { left, right } => {
-                    let right_node = unsafe { right.as_ref() }.unwrap();
-
-                    if let NodeType::Elem { key, value: _ } = &right_node.val {
-                        match key.cmp(&k) {
-                            std::cmp::Ordering::Equal => {
-                                return Err(LLError(ErrorKind::Duplicate(k)));
-                            }
-                            _ => (left, right),
-                        }
-                    } else {
-                        panic!("This shouldn't happened");
-                    }
-                }
-                FindResult::Tail { curr, tail } => (curr, tail),
-            };
-
+            let (prev, curr) = self.find(k, guard);
             let curr_node = unsafe { curr.as_ref() }.unwrap();
-            new_node.next.store(curr_next, Ordering::Release);
 
-            match curr_node.next.compare_exchange(
-                curr_next,
+            if let NodeType::Elem { key, .. } = &curr_node.val
+                && *key == k
+            {
+                return Err(LLError(ErrorKind::Duplicate(k)));
+            }
+
+            let prev_node = unsafe { prev.as_ref() }.unwrap();
+            new_node.next.store(curr, Ordering::Relaxed);
+
+            match prev_node.next.compare_exchange(
+                curr,
                 new_node,
+                Ordering::AcqRel,
                 Ordering::Acquire,
-                Ordering::Relaxed,
                 guard,
             ) {
-                Ok(_) => break Ok(()),
+                Ok(_) => return Ok(()),
                 Err(e) => new_node = e.new,
             }
         }
     }
 
-    fn update(&self, k: u64, _v: T) -> Result<(), LLError> {
-        self.search(k).map(|_| ())
+    fn update(&self, k: u64, v: T) -> Result<(), LLError> {
+        let guard = &epoch::pin();
+        let (_, curr) = self.find(k, guard);
+        let curr_node = unsafe { curr.as_ref() }.unwrap();
+
+        match &curr_node.val {
+            NodeType::Elem { key, value } if *key == k => {
+                if curr_node.next.load(Ordering::Acquire, guard).tag() != 0 {
+                    return Err(LLError::new(ErrorKind::Update(k)));
+                }
+                let old = value.swap(Owned::new(v), Ordering::AcqRel, guard);
+                unsafe { guard.defer_destroy(old) };
+                Ok(())
+            }
+            _ => Err(LLError::new(ErrorKind::Update(k))),
+        }
     }
 
     fn search(&self, k: u64) -> Result<T, LLError> {
         let guard = &epoch::pin();
-        let FindResult::Ok { left: _, right } = self.find(k, guard) else {
-            return Err(LLError::new(ErrorKind::NotFound(k)));
-        };
-        let right_node = unsafe { right.as_ref() }.unwrap();
-        match &right_node.val {
-            NodeType::Elem { key, value } if *key == k => Ok(value.clone()),
-            NodeType::Head | NodeType::Elem { key: _, value: _ } => {
-                Err(LLError::new(ErrorKind::NotFound(k)))
+        let (_, curr) = self.find(k, guard);
+        let curr_node = unsafe { curr.as_ref() }.unwrap();
+
+        match &curr_node.val {
+            NodeType::Elem { key, value }
+                if *key == k && curr_node.next.load(Ordering::Acquire, guard).tag() == 0 =>
+            {
+                let val_ptr = value.load(Ordering::Acquire, guard);
+                Ok(unsafe { val_ptr.as_ref() }.unwrap().clone())
             }
-            NodeType::Tail => panic!(""),
+            _ => Err(LLError::new(ErrorKind::NotFound(k))),
         }
     }
 
     fn delete(&self, k: u64) -> Result<(), LLError> {
         let guard = &epoch::pin();
-        let (left, right, right_next) = loop {
-            let FindResult::Ok { left, right } = self.find(k, guard) else {
-                return Err(LLError(ErrorKind::NotFound(k)));
-            };
-            let right_node = unsafe { right.as_ref() }.unwrap();
+        loop {
+            let (prev, curr) = self.find(k, guard);
+            let curr_node = unsafe { curr.as_ref() }.unwrap();
 
-            match &right_node.val {
-                NodeType::Elem { key, value } if *key != k => {
-                    return Err(LLError(ErrorKind::NotFound(k)));
-                }
-                NodeType::Head | NodeType::Elem { key: _, value: _ } => (),
-                NodeType::Tail => panic!("find return tail without error"),
+            match &curr_node.val {
+                NodeType::Elem { key, .. } if *key == k => {}
+                _ => return Err(LLError::new(ErrorKind::Delete(k))),
             }
 
-            let right_next = right_node.next.load(Ordering::Relaxed, guard);
-            match right_node.try_mark() {
-                Ok(_) => break (left, right, right_next),
-                Err(_) => continue,
+            let succ = curr_node.next.load(Ordering::Acquire, guard);
+            if succ.tag() == 1 {
+                continue;
             }
-        };
 
-        let left_node = unsafe { left.as_ref() }.unwrap();
-        // if delete the node successfully, free the memory
-        if left_node
-            .next
-            .compare_exchange(
-                right,
-                right_next,
-                Ordering::Release,
-                Ordering::Relaxed,
-                guard,
-            )
-            .is_ok()
-        {
-            unsafe { guard.defer_destroy(right) };
+            if curr_node
+                .next
+                .compare_exchange(
+                    succ.with_tag(0),
+                    succ.with_tag(1),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                    guard,
+                )
+                .is_err()
+            {
+                continue;
+            }
+
+            let prev_node = unsafe { prev.as_ref() }.unwrap();
+            if prev_node
+                .next
+                .compare_exchange(
+                    curr.with_tag(0),
+                    succ.with_tag(0),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                    guard,
+                )
+                .is_ok()
+            {
+                unsafe { guard.defer_destroy(curr.with_tag(0)) };
+            }
+
+            return Ok(());
         }
-
-        Ok(())
     }
 
     fn name(&self) -> &'static str {

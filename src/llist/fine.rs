@@ -52,7 +52,7 @@ impl<T> FineGrainedLL<T> {
             let mut c = p_guard.next;
             let mut c_guard: MutexGuard<'_, NodeInner<T>> = (*c).inner.lock().unwrap();
 
-            while c != self.tail && (*c).key != k {
+            while c != self.tail && (*c).key < k {
                 drop(p_guard);
                 p_guard = c_guard;
                 c = p_guard.next;
@@ -95,7 +95,7 @@ impl<T> Drop for FineGrainedLL<T> {
 impl<T: Copy + Send + Sync> ConcurrentLL<T, LLError> for FineGrainedLL<T> {
     fn search(&self, k: u64) -> Result<T, LLError> {
         self.with_locked(k, |_p_guard, c, c_guard| {
-            let res = if c == self.tail {
+            let res = if c == self.tail || unsafe { (*c).key } != k {
                 Err(LLError::new(ErrorKind::NotFound(k)))
             } else {
                 Ok(c_guard.val.expect("Data node must have value"))
@@ -106,14 +106,14 @@ impl<T: Copy + Send + Sync> ConcurrentLL<T, LLError> for FineGrainedLL<T> {
 
     fn insert(&self, k: u64, v: T) -> Result<(), LLError> {
         self.with_locked(k, |p_guard, c, _c_guard| {
-            if c != self.tail {
+            if c != self.tail && unsafe { (*c).key } == k {
                 return (Err(LLError::new(ErrorKind::Duplicate(k))), None);
             }
             let new_node = Box::into_raw(Box::new(Node {
                 key: k,
                 inner: Mutex::new(NodeInner {
                     val: Some(v),
-                    next: self.tail,
+                    next: c,
                 }),
             }));
             p_guard.next = new_node;
@@ -123,7 +123,7 @@ impl<T: Copy + Send + Sync> ConcurrentLL<T, LLError> for FineGrainedLL<T> {
 
     fn update(&self, k: u64, v: T) -> Result<(), LLError> {
         self.with_locked(k, |_p_guard, c, c_guard| {
-            if c == self.tail {
+            if c == self.tail || unsafe { (*c).key } != k {
                 (Err(LLError::new(ErrorKind::Update(k))), None)
             } else {
                 c_guard.val = Some(v);
@@ -134,7 +134,7 @@ impl<T: Copy + Send + Sync> ConcurrentLL<T, LLError> for FineGrainedLL<T> {
 
     fn delete(&self, k: u64) -> Result<(), LLError> {
         self.with_locked(k, |p_guard, c, c_guard| {
-            if c == self.tail {
+            if c == self.tail || unsafe { (*c).key } != k {
                 return (Err(LLError::new(ErrorKind::Delete(k))), None);
             }
             p_guard.next = c_guard.next;

@@ -15,7 +15,7 @@ struct CoarseInner<T> {
 }
 
 unsafe impl<T: Send> Send for CoarseInner<T> {}
-unsafe impl<T: Send> Sync for CoarseInner<T> {}
+unsafe impl<T: Send + Sync> Sync for CoarseInner<T> {}
 
 impl<T> Drop for CoarseInner<T> {
     fn drop(&mut self) {
@@ -64,10 +64,10 @@ impl<T: Copy + Send + Sync> ConcurrentLL<T, LLError> for CoarseGrainedLL<T> {
         let guard = self.inner.read().unwrap();
         unsafe {
             let mut c = (*guard.head).next;
-            while c != guard.tail && (*c).key != k {
+            while c != guard.tail && (*c).key < k {
                 c = (*c).next;
             }
-            if c != guard.tail {
+            if c != guard.tail && (*c).key == k {
                 Ok((*c).val.expect("Data node must have value"))
             } else {
                 Err(LLError::new(ErrorKind::NotFound(k)))
@@ -80,17 +80,17 @@ impl<T: Copy + Send + Sync> ConcurrentLL<T, LLError> for CoarseGrainedLL<T> {
         unsafe {
             let mut p = guard.head;
             let mut c = (*p).next;
-            while c != guard.tail {
-                if (*c).key == k {
-                    return Err(LLError::new(ErrorKind::Duplicate(k)));
-                }
+            while c != guard.tail && (*c).key < k {
                 p = c;
                 c = (*c).next;
+            }
+            if c != guard.tail && (*c).key == k {
+                return Err(LLError::new(ErrorKind::Duplicate(k)));
             }
             let new_node = Box::into_raw(Box::new(Node {
                 key: k,
                 val: Some(v),
-                next: guard.tail,
+                next: c,
             }));
             (*p).next = new_node;
             Ok(())
@@ -101,10 +101,10 @@ impl<T: Copy + Send + Sync> ConcurrentLL<T, LLError> for CoarseGrainedLL<T> {
         let guard = self.inner.write().unwrap();
         unsafe {
             let mut c = (*guard.head).next;
-            while c != guard.tail && (*c).key != k {
+            while c != guard.tail && (*c).key < k {
                 c = (*c).next;
             }
-            if c == guard.tail {
+            if c == guard.tail || (*c).key != k {
                 return Err(LLError::new(ErrorKind::Update(k)));
             }
             (*c).val = Some(v);
@@ -117,11 +117,11 @@ impl<T: Copy + Send + Sync> ConcurrentLL<T, LLError> for CoarseGrainedLL<T> {
         unsafe {
             let mut p = guard.head;
             let mut c = (*p).next;
-            while c != guard.tail && (*c).key != k {
+            while c != guard.tail && (*c).key < k {
                 p = c;
                 c = (*c).next;
             }
-            if c == guard.tail {
+            if c == guard.tail || (*c).key != k {
                 return Err(LLError::new(ErrorKind::Delete(k)));
             }
             (*p).next = (*c).next;

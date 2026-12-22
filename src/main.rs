@@ -104,7 +104,7 @@ fn build_thread_counts(max_threads: usize) -> Vec<usize> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("=== Running Benchmarks & Generating Performance Plots ===\n");
-    let max_threads = std::cmp::min(detect_and_print_cpu_info(), 64);
+    let max_threads = std::cmp::min(detect_and_print_cpu_info(), 256);
     let thread_counts = build_thread_counts(max_threads);
     // let thread_counts = [1, 2, 4];
     println!("Scheduled Thread Counts: {:?}\n", thread_counts);
@@ -439,6 +439,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut threads = Vec::with_capacity(n);
     let mut initialize_time_ms = Vec::with_capacity(n);
     let mut fail_ops = Vec::with_capacity(n);
+    let mut fail_rate = Vec::with_capacity(n);
     let mut total_ops = Vec::with_capacity(n);
     let mut op_write_rate = Vec::with_capacity(n);
     let mut elapsed_ms = Vec::with_capacity(n);
@@ -456,9 +457,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         threads.push(r.threads as u64);
         initialize_time_ms.push(r.initialize_time as u64);
         fail_ops.push(r.fail_ops as u64);
+        fail_rate.push(r.fail_ops as f64 / r.total_ops as f64);
         total_ops.push(r.total_ops as u64);
         op_write_rate.push(r.op_write_rate);
-        elapsed_ms.push(r.elapsed.as_micros() as u64);
+        elapsed_ms.push(r.elapsed.as_secs_f64() * 1000.0);
         initial_list_len.push(r.initial_list_len as u64);
         throughput_ops_sec.push(r.throughput_ops_sec);
         latency_min_ns.push(r.latency_min_ns);
@@ -475,6 +477,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Column::new("initialize_time_ms".into(), initialize_time_ms),
         Column::new("initialize_list_len".into(), initial_list_len),
         Column::new("fail_ops".into(), fail_ops),
+        Column::new("fail_rate".into(), fail_rate),
         Column::new("total_ops".into(), total_ops),
         Column::new("op_write_rate".into(), op_write_rate),
         Column::new("elapsed_ms".into(), elapsed_ms),
@@ -499,20 +502,21 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut csv_file = std::io::BufWriter::new(fs::File::create(csv_name)?);
     writeln!(
         csv_file,
-        "name,threads,initialize_time_ms,initialize_list_len,fail_ops,total_ops,op_write_rate,elapsed_ms,throughput_ops_sec,latency_min_ns,latency_p50_ns,latency_p90_ns,latency_p99_ns,latency_p999_ns,latency_max_ns"
+        "name,threads,initialize_time_ms,initialize_list_len,fail_ops,fail_rate,total_ops,op_write_rate,elapsed_ms,throughput_ops_sec,latency_min_ns,latency_p50_ns,latency_p90_ns,latency_p99_ns,latency_p999_ns,latency_max_ns"
     )?;
     for r in &bench_results {
         writeln!(
             csv_file,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             r.name,
             r.threads,
             r.initialize_time,
             r.initial_list_len,
             r.fail_ops,
+            r.fail_ops as f64 / r.total_ops as f64,
             r.total_ops,
             r.op_write_rate,
-            r.elapsed.as_micros(),
+            r.elapsed.as_secs_f64() * 1000.0,
             r.throughput_ops_sec,
             r.latency_min_ns,
             r.latency_p50_ns,
