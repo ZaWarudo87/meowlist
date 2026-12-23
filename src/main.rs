@@ -166,8 +166,14 @@ fn parse_config(path: &PathBuf) -> TestConfig {
         }
     }
 
-    if config.ops_num.is_none() {
-        config.ops_num = Some(config.dataset_lens.iter().map(|e| *e as u64).collect());
+    match &config.ops_num {
+        Some(ops_num) if ops_num.is_empty() => {
+            config.ops_num = Some(config.dataset_lens.iter().map(|e| *e as u64).collect());
+        }
+        Some(_) => (),
+        None => {
+            config.ops_num = Some(config.dataset_lens.iter().map(|e| *e as u64).collect());
+        }
     }
 
     TestConfig {
@@ -185,15 +191,31 @@ fn parse_config(path: &PathBuf) -> TestConfig {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args().collect();
-    let path = if args.len() <= 1 {
-        println!("Use default config file path: ./config.yaml");
-        println!("To customize config path: {} [config_path]", args[0]);
-        PathBuf::from("./config.yaml")
+    let (is_default_path, path) = if args.len() <= 1 {
+        (true, PathBuf::from("./config.yaml"))
     } else {
-        PathBuf::from(&args[1])
+        (false, PathBuf::from(&args[1]))
     };
 
+    if let Ok(false) = fs::exists(&path) {
+        if is_default_path {
+            eprintln!(
+                "Use 'mv config_example.yaml config.yaml' to create and customize test configuration."
+            );
+        } else {
+            eprintln!("usage: {} [config_file]", args[0]);
+        }
+        return Err(format!("config file '{}' doesn't exist", path.to_string_lossy()).into());
+    }
+
     let config = parse_config(&path);
+    if config.ops_num.len() != config.dataset_lens.len() {
+        return Err(format!(
+            "In config file '{}' ops_num.len() != dataset_lens.len()",
+            path.to_string_lossy()
+        )
+        .into());
+    }
     println!("Test with following config: {:#?}", config);
     let test_list = config.test_list;
 

@@ -1,13 +1,17 @@
 # To customize config, copy this file to "config.yaml" and change it!
 
-thread_strategy: auto  # or manual
+thread_strategy: auto # or manual
 
 # This field is valid only if strategy is set to manual
 # threads: [1, 2, 4, 8]
 
 # Note: The length of array dataset_lens and ops_num must be same
 dataset_lens: [2000, 10000, 50000]
-ops_num: [2000, 10000, 50000]
+
+# If the op_nums is not set, then it will be same as the dataset_lens
+# Note: The length of this array must be same as the array length of dataset_lens. 
+# ops_num: [2000, 10000, 50000]
+
 write_ratios: [0.01, 0.05, 0.1, 0.3, 0.5, 0.9]
 runs: 10
 
@@ -16,11 +20,12 @@ proot: ./
 bench_res_dir: bench_res
 plot_dir: plots
 
+# Test the list or not
 test_list:
   baseline: true
-  fine: false
-  coarse: false
-  lazy_list: false
-  lazy_list_seqcst: false
-  harris: false
+  fine: true
+  coarse: true
+  lazy_list: true
+  lazy_list_seqcst: true
+  harris: true
   harris_seqcst: true
