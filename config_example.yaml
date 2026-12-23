@@ -1,0 +1,26 @@
+# To customize config, copy this file to "config.yaml" and change it!
+
+thread_strategy: auto  # or manual
+
+# This field is valid only if strategy is set to manual
+# threads: [1, 2, 4, 8]
+
+# Note: The length of array dataset_lens and ops_num must be same
+dataset_lens: [2000, 10000, 50000]
+ops_num: [2000, 10000, 50000]
+write_ratios: [0.01, 0.05, 0.1, 0.3, 0.5, 0.9]
+runs: 10
+
+# output directory
+proot: ./
+bench_res_dir: bench_res
+plot_dir: plots
+
+test_list:
+  baseline: true
+  fine: false
+  coarse: false
+  lazy_list: false
+  lazy_list_seqcst: false
+  harris: false
+  harris_seqcst: true
