@@ -1,25 +1,26 @@
-use meowlist::llist::harris_lock_free_list::HarrisLinkedList;
-use meowlist::llist::lazy_list::LazyList;
-use meowlist::workload::{InitData, Op};
 use plotters::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::env;
 use std::error::Error;
 use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
-use std::{env, time};
 
-use meowlist::bench::{BenchmarkResult, run_benchmark};
+use meowlist::bench::run_benchmark;
+use meowlist::llist::ConcurrentLL;
 use meowlist::llist::baseline::StdLL;
 use meowlist::llist::coarse::CoarseGrainedLL;
 use meowlist::llist::fine::FineGrainedLL;
-use meowlist::llist::{ConcurrentLL, LLError};
+use meowlist::llist::harris_lock_free_list::HarrisLinkedList;
+use meowlist::llist::harris_lock_free_list_seqcst::HarrisLinkedListSeqCst;
+use meowlist::llist::lazy_list::LazyList;
+use meowlist::llist::lazy_list_seqcst::LazyListSeqCst;
 use meowlist::workload::dumper::load_data;
 use meowlist::workload::generator::{GeneratorConfig, generate_test_data};
 
-use chrono::prelude::*;
+use serde::{self, Deserialize};
+
 use polars::prelude::*;
 
 fn detect_and_print_cpu_info() -> usize {
@@ -102,20 +103,133 @@ fn build_thread_counts(max_threads: usize) -> Vec<usize> {
     }
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
-    println!("=== Running Benchmarks & Generating Performance Plots ===\n");
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ThreadStrategy {
+    Auto,
+    Manual,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct TestList {
+    pub baseline: bool,
+    pub fine: bool,
+    pub coarse: bool,
+    pub lazy_list: bool,
+    pub lazy_list_seqcst: bool,
+    pub harris: bool,
+    pub harris_seqcst: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct TestConfig {
+    pub threads: Vec<usize>,
+    pub write_ratios: Vec<f64>,
+    pub ops_num: Vec<u64>,
+    pub dataset_lens: Vec<usize>,
+    pub proot: PathBuf,
+    pub bench_res_dir: PathBuf,
+    pub plot_dir: PathBuf,
+    pub runs: usize,
+    pub test_list: TestList,
+}
+
+fn parse_config(path: &PathBuf) -> TestConfig {
+    #[derive(Deserialize)]
+    struct TestConfigYaml {
+        pub thread_strategy: ThreadStrategy,
+        pub threads: Option<Vec<usize>>,
+        pub write_ratios: Vec<f64>,
+        pub ops_num: Option<Vec<u64>>,
+        pub dataset_lens: Vec<usize>,
+        pub proot: PathBuf,
+        pub bench_res_dir: PathBuf,
+        pub plot_dir: PathBuf,
+        pub runs: usize,
+        pub test_list: TestList,
+    }
+
+    let content = fs::read_to_string(path).unwrap();
+    let mut config: TestConfigYaml = yaml_serde::from_str(&content).unwrap();
+
     let max_threads = std::cmp::min(detect_and_print_cpu_info(), 256);
-    let thread_counts = build_thread_counts(max_threads);
-    // let thread_counts = [1, 2, 4];
+    match config.thread_strategy {
+        ThreadStrategy::Auto => {
+            config.threads = Some(build_thread_counts(max_threads));
+        }
+        ThreadStrategy::Manual => {
+            if config.threads.is_none() {
+                panic!(
+                    "Once the thread_strategy is set to manual, you must config the 'threads' field"
+                );
+            }
+        }
+    }
+
+    match &config.ops_num {
+        Some(ops_num) if ops_num.is_empty() => {
+            config.ops_num = Some(config.dataset_lens.iter().map(|e| *e as u64).collect());
+        }
+        Some(_) => (),
+        None => {
+            config.ops_num = Some(config.dataset_lens.iter().map(|e| *e as u64).collect());
+        }
+    }
+
+    TestConfig {
+        threads: config.threads.unwrap(),
+        write_ratios: config.write_ratios,
+        ops_num: config.ops_num.unwrap(),
+        dataset_lens: config.dataset_lens,
+        proot: config.proot,
+        bench_res_dir: config.bench_res_dir,
+        plot_dir: config.plot_dir,
+        runs: config.runs,
+        test_list: config.test_list,
+    }
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<_> = env::args().collect();
+    let (is_default_path, path) = if args.len() <= 1 {
+        (true, PathBuf::from("./config.yaml"))
+    } else {
+        (false, PathBuf::from(&args[1]))
+    };
+
+    if let Ok(false) = fs::exists(&path) {
+        if is_default_path {
+            eprintln!(
+                "Use 'mv config_example.yaml config.yaml' to create and customize test configuration."
+            );
+        } else {
+            eprintln!("usage: {} [config_file]", args[0]);
+        }
+        return Err(format!("config file '{}' doesn't exist", path.to_string_lossy()).into());
+    }
+
+    let config = parse_config(&path);
+    if config.ops_num.len() != config.dataset_lens.len() {
+        return Err(format!(
+            "In config file '{}' ops_num.len() != dataset_lens.len()",
+            path.to_string_lossy()
+        )
+        .into());
+    }
+    println!("Test with following config: {:#?}", config);
+    let test_list = config.test_list;
+
+    println!("=== Running Benchmarks & Generating Performance Plots ===\n");
+    let thread_counts = config.threads;
     println!("Scheduled Thread Counts: {:?}\n", thread_counts);
 
-    // let write_ratios = vec![0.1, 0.3, 0.5, 0.7, 0.9];
-    let write_ratios = vec![0.01, 0.1, 0.2, 0.3, 0.5, 0.9];
-    let dataset_lens = [2_000usize, 10_000, 50_000];
-    let runs = 10usize;
-    let proot = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let bench_res_dir = proot.join("bench_res");
-    let plots_dir = proot.join("plots");
+    let write_ratios = config.write_ratios;
+    let ops_num = config.ops_num;
+    let dataset_lens = config.dataset_lens;
+    let runs = config.runs;
+    let proot = config.proot;
+    let bench_res_dir = proot.join(config.bench_res_dir);
+    let plots_dir = proot.join(config.plot_dir);
     fs::create_dir_all(&plots_dir)?;
     fs::create_dir_all(&bench_res_dir)?;
 
@@ -184,7 +298,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut bench_results = Vec::new();
     let mut all_throughputs: BTreeMap<(usize, usize), BTreeMap<&str, Vec<f64>>> = BTreeMap::new();
 
-    for &dataset_len in &dataset_lens {
+    for (&dataset_len, &op_num) in dataset_lens.iter().zip(ops_num.iter()) {
         println!(
             "\n#################### Dataset Length: {} ####################",
             dataset_len
@@ -204,7 +318,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let config = GeneratorConfig {
                     output_dir: data_dir.clone(),
                     init_size: dataset_len as u64,
-                    op_num: dataset_len as u64,
+                    op_num,
                     write_ratios: write_ratios.clone(),
                     generate_plots: false,
                 };
@@ -235,82 +349,121 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let mut sum_coarse = 0.0;
                 let mut sum_fine = 0.0;
                 let mut sum_lazy_list = 0.0;
+                let mut sum_lazy_list_seqcst = 0.0;
                 let mut sum_harris = 0.0;
+                let mut sum_harris_seqcst = 0.0;
 
                 for _ in 0..runs {
-                    let init_clone = Arc::clone(&init_data);
-                    let res_baseline = run_benchmark(
-                        move || {
-                            let list = StdLL::new();
-                            for elem in &init_clone.d {
-                                let _ = list.insert(elem.get_id(), elem.get_value());
-                            }
-                            list
-                        },
-                        Arc::clone(&ops),
-                        t,
-                        init_data.d.len(),
-                    );
-                    res_baseline.print_summary();
-                    sum_baseline += res_baseline.throughput_ops_sec / 1_000_000.0;
+                    if test_list.baseline {
+                        let init_clone = Arc::clone(&init_data);
+                        let res_baseline = run_benchmark(
+                            move || {
+                                let list = StdLL::new();
+                                for elem in &init_clone.d {
+                                    let _ = list.insert(elem.get_id(), elem.get_value());
+                                }
+                                list
+                            },
+                            Arc::clone(&ops),
+                            t,
+                            init_data.d.len(),
+                        );
+                        res_baseline.print_summary();
+                        sum_baseline += res_baseline.throughput_ops_sec / 1_000_000.0;
+                        bench_results.push(res_baseline);
+                    }
 
-                    let init_clone = Arc::clone(&init_data);
-                    let res_coarse = run_benchmark(
-                        move || {
-                            let list = CoarseGrainedLL::<u64>::new();
-                            for elem in &init_clone.d {
-                                let _ = list.insert(elem.get_id(), elem.get_value());
-                            }
-                            list
-                        },
-                        Arc::clone(&ops),
-                        t,
-                        init_data.d.len(),
-                    );
-                    res_coarse.print_summary();
-                    sum_coarse += res_coarse.throughput_ops_sec / 1_000_000.0;
+                    if test_list.coarse {
+                        let init_clone = Arc::clone(&init_data);
+                        let res_coarse = run_benchmark(
+                            move || {
+                                let list = CoarseGrainedLL::<u64>::new();
+                                for elem in &init_clone.d {
+                                    let _ = list.insert(elem.get_id(), elem.get_value());
+                                }
+                                list
+                            },
+                            Arc::clone(&ops),
+                            t,
+                            init_data.d.len(),
+                        );
+                        res_coarse.print_summary();
+                        sum_coarse += res_coarse.throughput_ops_sec / 1_000_000.0;
+                        bench_results.push(res_coarse);
+                    }
 
-                    let init_clone = Arc::clone(&init_data);
-                    let res_fine = run_benchmark(
-                        move || {
-                            let list = FineGrainedLL::<u64>::new();
-                            for elem in &init_clone.d {
-                                let _ = list.insert(elem.get_id(), elem.get_value());
-                            }
-                            list
-                        },
-                        Arc::clone(&ops),
-                        t,
-                        init_data.d.len(),
-                    );
-                    res_fine.print_summary();
-                    sum_fine += res_fine.throughput_ops_sec / 1_000_000.0;
+                    if test_list.fine {
+                        let init_clone = Arc::clone(&init_data);
+                        let res_fine = run_benchmark(
+                            move || {
+                                let list = FineGrainedLL::<u64>::new();
+                                for elem in &init_clone.d {
+                                    let _ = list.insert(elem.get_id(), elem.get_value());
+                                }
+                                list
+                            },
+                            Arc::clone(&ops),
+                            t,
+                            init_data.d.len(),
+                        );
+                        res_fine.print_summary();
+                        sum_fine += res_fine.throughput_ops_sec / 1_000_000.0;
+                        bench_results.push(res_fine);
+                    }
 
-                    let init_clone = init_data.clone();
-                    let res_lazy_list = run_benchmark(
-                        move || LazyList::from_iter(init_clone.d.iter()),
-                        ops.clone(),
-                        t,
-                        init_data.d.len(),
-                    );
-                    res_lazy_list.print_summary();
-                    sum_lazy_list += res_lazy_list.throughput_ops_sec / 1_000_000.0;
+                    if test_list.lazy_list {
+                        let init_clone = init_data.clone();
+                        let res_lazy_list = run_benchmark(
+                            move || LazyList::from_iter(init_clone.d.iter()),
+                            ops.clone(),
+                            t,
+                            init_data.d.len(),
+                        );
+                        res_lazy_list.print_summary();
+                        sum_lazy_list += res_lazy_list.throughput_ops_sec / 1_000_000.0;
+                        bench_results.push(res_lazy_list);
+                    }
 
-                    let init_clone = init_data.clone();
-                    let res_harris_lock_free = run_benchmark(
-                        move || HarrisLinkedList::from_iter(init_clone.d.iter()),
-                        ops.clone(),
-                        t,
-                        init_data.d.len(),
-                    );
-                    res_harris_lock_free.print_summary();
-                    sum_harris += res_harris_lock_free.throughput_ops_sec / 1_000_000.0;
+                    if test_list.lazy_list_seqcst {
+                        let init_clone = init_data.clone();
+                        let res_lazy_list_seqcst = run_benchmark(
+                            move || LazyListSeqCst::from_iter(init_clone.d.iter()),
+                            ops.clone(),
+                            t,
+                            init_data.d.len(),
+                        );
+                        res_lazy_list_seqcst.print_summary();
+                        sum_lazy_list_seqcst +=
+                            res_lazy_list_seqcst.throughput_ops_sec / 1_000_000.0;
+                        bench_results.push(res_lazy_list_seqcst);
+                    }
 
-                    bench_results.push(res_baseline);
-                    bench_results.push(res_coarse);
-                    bench_results.push(res_fine);
-                    bench_results.push(res_lazy_list);
-                    bench_results.push(res_harris_lock_free);
+                    if test_list.harris {
+                        let init_clone = init_data.clone();
+                        let res_harris_lock_free = run_benchmark(
+                            move || HarrisLinkedList::from_iter(init_clone.d.iter()),
+                            ops.clone(),
+                            t,
+                            init_data.d.len(),
+                        );
+                        res_harris_lock_free.print_summary();
+                        sum_harris += res_harris_lock_free.throughput_ops_sec / 1_000_000.0;
+                        bench_results.push(res_harris_lock_free);
+                    }
+
+                    if test_list.harris_seqcst {
+                        let init_clone = init_data.clone();
+                        let res_harris_lock_free_seqcst = run_benchmark(
+                            move || HarrisLinkedListSeqCst::from_iter(init_clone.d.iter()),
+                            ops.clone(),
+                            t,
+                            init_data.d.len(),
+                        );
+                        res_harris_lock_free_seqcst.print_summary();
+                        sum_harris_seqcst +=
+                            res_harris_lock_free_seqcst.throughput_ops_sec / 1_000_000.0;
+                        bench_results.push(res_harris_lock_free_seqcst);
+                    }
                 }
 
                 for (label, avg) in [
@@ -318,12 +471,16 @@ fn main() -> Result<(), Box<dyn Error>> {
                     ("coarse", sum_coarse / runs as f64),
                     ("fine", sum_fine / runs as f64),
                     ("lazy list", sum_lazy_list / runs as f64),
+                    ("lazy list SeqCst", sum_lazy_list_seqcst / runs as f64),
                     ("HarrisLinkedList", sum_harris / runs as f64),
+                    ("HarrisLinkedList SeqCst", sum_harris_seqcst / runs as f64),
                 ] {
-                    throughput_results
-                        .entry(label)
-                        .and_modify(|curr| curr.push(avg))
-                        .or_insert_with(|| vec![avg]);
+                    if avg != 0.0 {
+                        throughput_results
+                            .entry(label)
+                            .and_modify(|curr| curr.push(avg))
+                            .or_insert_with(|| vec![avg]);
+                    }
                 }
             }
 
@@ -500,33 +657,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let csv_name = bench_res_dir.join(format!("linked_list_test-{}.csv", time));
     println!("Save data to {}", csv_name.to_str().unwrap());
     let mut csv_file = std::io::BufWriter::new(fs::File::create(csv_name)?);
-    writeln!(
-        csv_file,
-        "name,threads,initialize_time_ms,initialize_list_len,fail_ops,fail_rate,total_ops,op_write_rate,elapsed_ms,throughput_ops_sec,latency_min_ns,latency_p50_ns,latency_p90_ns,latency_p99_ns,latency_p999_ns,latency_max_ns"
-    )?;
-    for r in &bench_results {
-        writeln!(
-            csv_file,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
-            r.name,
-            r.threads,
-            r.initialize_time,
-            r.initial_list_len,
-            r.fail_ops,
-            r.fail_ops as f64 / r.total_ops as f64,
-            r.total_ops,
-            r.op_write_rate,
-            r.elapsed.as_secs_f64() * 1000.0,
-            r.throughput_ops_sec,
-            r.latency_min_ns,
-            r.latency_p50_ns,
-            r.latency_p90_ns,
-            r.latency_p99_ns,
-            r.latency_p999_ns,
-            r.latency_max_ns,
-        )?;
-    }
-    csv_file.flush()?;
+    CsvWriter::new(&mut csv_file).finish(&mut df)?;
 
     Ok(())
 }

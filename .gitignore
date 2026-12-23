@@ -27,3 +27,6 @@ rustc-ice-*.txt
 plots
 test_data
 bench_res
+
+# config file
+config.yaml

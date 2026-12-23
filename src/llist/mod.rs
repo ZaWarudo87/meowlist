@@ -4,7 +4,9 @@ pub mod baseline;
 pub mod coarse;
 pub mod fine;
 pub mod harris_lock_free_list;
+pub mod harris_lock_free_list_seqcst;
 pub mod lazy_list;
+pub mod lazy_list_seqcst;
 
 pub trait ConcurrentLL<T, R: Error>: Send + Sync {
     fn insert(&self, k: u64, v: T) -> Result<(), R>;

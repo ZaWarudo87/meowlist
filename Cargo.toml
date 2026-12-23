@@ -15,4 +15,5 @@ polars = { version = "0.55.2", features = ["lazy", "parquet"] }
 rand = "0.10.3"
 rand_distr = "0.6.0"
 serde = { version = "1.0.229", features = ["derive"] }
+yaml_serde = "0.10"
 spin = "0.12.3"
