@@ -1,21 +1,21 @@
-use meowlist::llist::harris_lock_free_list::HarrisLinkedList;
-use meowlist::llist::lazy_list::LazyList;
-use meowlist::workload::{InitData, Op};
 use plotters::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::env;
 use std::error::Error;
 use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
-use std::{env, time};
 
-use meowlist::bench::{BenchmarkResult, run_benchmark};
+use meowlist::bench::run_benchmark;
+use meowlist::llist::ConcurrentLL;
 use meowlist::llist::baseline::StdLL;
 use meowlist::llist::coarse::CoarseGrainedLL;
 use meowlist::llist::fine::FineGrainedLL;
-use meowlist::llist::{ConcurrentLL, LLError};
+use meowlist::llist::harris_lock_free_list::HarrisLinkedList;
+use meowlist::llist::harris_lock_free_list_seqcst::HarrisLinkedListSeqCst;
+use meowlist::llist::lazy_list::LazyList;
+use meowlist::llist::lazy_list_seqcst::LazyListSeqCst;
 use meowlist::workload::dumper::load_data;
 use meowlist::workload::generator::{GeneratorConfig, generate_test_data};
 
@@ -235,7 +235,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let mut sum_coarse = 0.0;
                 let mut sum_fine = 0.0;
                 let mut sum_lazy_list = 0.0;
+                let mut sum_lazy_list_seqcst = 0.0;
                 let mut sum_harris = 0.0;
+                let mut sum_harris_seqcst = 0.0;
 
                 for _ in 0..runs {
                     let init_clone = Arc::clone(&init_data);
@@ -318,7 +320,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                     ("coarse", sum_coarse / runs as f64),
                     ("fine", sum_fine / runs as f64),
                     ("lazy list", sum_lazy_list / runs as f64),
+                    ("lazy list SeqCst", sum_lazy_list_seqcst / runs as f64),
                     ("HarrisLinkedList", sum_harris / runs as f64),
+                    ("HarrisLinkedList SeqCst", sum_harris_seqcst / runs as f64),
                 ] {
                     throughput_results
                         .entry(label)
@@ -500,33 +504,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let csv_name = bench_res_dir.join(format!("linked_list_test-{}.csv", time));
     println!("Save data to {}", csv_name.to_str().unwrap());
     let mut csv_file = std::io::BufWriter::new(fs::File::create(csv_name)?);
-    writeln!(
-        csv_file,
-        "name,threads,initialize_time_ms,initialize_list_len,fail_ops,fail_rate,total_ops,op_write_rate,elapsed_ms,throughput_ops_sec,latency_min_ns,latency_p50_ns,latency_p90_ns,latency_p99_ns,latency_p999_ns,latency_max_ns"
-    )?;
-    for r in &bench_results {
-        writeln!(
-            csv_file,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
-            r.name,
-            r.threads,
-            r.initialize_time,
-            r.initial_list_len,
-            r.fail_ops,
-            r.fail_ops as f64 / r.total_ops as f64,
-            r.total_ops,
-            r.op_write_rate,
-            r.elapsed.as_secs_f64() * 1000.0,
-            r.throughput_ops_sec,
-            r.latency_min_ns,
-            r.latency_p50_ns,
-            r.latency_p90_ns,
-            r.latency_p99_ns,
-            r.latency_p999_ns,
-            r.latency_max_ns,
-        )?;
-    }
-    csv_file.flush()?;
+    CsvWriter::new(&mut csv_file).finish(&mut df)?;
 
     Ok(())
 }
