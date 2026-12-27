@@ -92,13 +92,13 @@ impl<T> Drop for FineGrainedLL<T> {
     }
 }
 
-impl<T: Copy + Send + Sync> ConcurrentLL<T, LLError> for FineGrainedLL<T> {
+impl<T: Clone + Send + Sync> ConcurrentLL<T, LLError> for FineGrainedLL<T> {
     fn search(&self, k: u64) -> Result<T, LLError> {
         self.with_locked(k, |_p_guard, c, c_guard| {
             let res = if c == self.tail || unsafe { (*c).key } != k {
                 Err(LLError::new(ErrorKind::NotFound(k)))
             } else {
-                Ok(c_guard.val.expect("Data node must have value"))
+                Ok(c_guard.val.as_ref().expect("Data node must have value").clone())
             };
             (res, None)
         })

@@ -1,11 +1,9 @@
 use std::{
-    fmt::{self, Debug, Display},
+    fmt::{self, Display},
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use crate::workload::Elem;
-
-use super::ConcurrentLL;
+use super::{ConcurrentLL, ErrorKind, LLError};
 use crossbeam_epoch::{self as epoch, Atomic, Guard, Owned, Shared};
 
 type NodePtr<T> = Atomic<Node<T>>;
@@ -76,46 +74,6 @@ impl Drop for LockGuard<'_> {
     }
 }
 
-#[derive(Debug)]
-pub struct Error(ErrorKind);
-
-#[derive(Debug)]
-pub enum ErrorKind {
-    Concurrent(super::LLError),
-}
-
-impl Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.0 {
-            ErrorKind::Concurrent(e) => write!(f, "{e}"),
-        }
-    }
-}
-
-impl Error {
-    pub fn kind(self) -> ErrorKind {
-        self.0
-    }
-
-    fn not_found(k: u64) -> Self {
-        Error::from(super::ErrorKind::NotFound(k))
-    }
-}
-
-impl From<super::LLError> for Error {
-    fn from(value: super::LLError) -> Self {
-        Self(ErrorKind::Concurrent(value))
-    }
-}
-
-impl From<super::ErrorKind> for Error {
-    fn from(value: super::ErrorKind) -> Self {
-        Self(ErrorKind::Concurrent(super::LLError::new(value)))
-    }
-}
-
-impl std::error::Error for Error {}
-
 impl<L, E> From<L> for LazyList<E>
 where
     E: Clone + Send + Sync,
@@ -147,20 +105,6 @@ where
         let list = Self::new();
         for (idx, elem) in iter {
             list.insert(idx as _, elem.clone()).unwrap();
-        }
-        list
-    }
-}
-
-impl<'a> FromIterator<&'a Elem> for LazyList<u64> {
-    fn from_iter<I>(iter: I) -> Self
-    where
-        I: IntoIterator<Item = &'a Elem>,
-    {
-        let list = Self::new();
-
-        for e in iter {
-            list.insert(e.get_id(), e.get_value()).unwrap();
         }
         list
     }
@@ -274,8 +218,8 @@ impl<T: Sized + Clone + Send + Sync + fmt::Debug> Display for LazyList<T> {
     }
 }
 
-impl<T: Sized + Clone + Send + Sync> ConcurrentLL<T, Error> for LazyList<T> {
-    fn insert(&self, k: u64, v: T) -> Result<(), Error> {
+impl<T: Sized + Clone + Send + Sync> ConcurrentLL<T, LLError> for LazyList<T> {
+    fn insert(&self, k: u64, v: T) -> Result<(), LLError> {
         let guard = &epoch::pin();
         loop {
             let (prev, curr) = self.scan(k, guard);
@@ -291,7 +235,7 @@ impl<T: Sized + Clone + Send + Sync> ConcurrentLL<T, Error> for LazyList<T> {
             if let NodeKind::Elem { key, .. } = &curr_node.elem
                 && *key == k
             {
-                return Err(Error::from(super::ErrorKind::Duplicate(k)));
+                return Err(LLError::new(ErrorKind::Duplicate(k)));
             }
 
             let new_node = Owned::new(Node {
@@ -308,7 +252,7 @@ impl<T: Sized + Clone + Send + Sync> ConcurrentLL<T, Error> for LazyList<T> {
         }
     }
 
-    fn update(&self, k: u64, v: T) -> Result<(), Error> {
+    fn update(&self, k: u64, v: T) -> Result<(), LLError> {
         let guard = &epoch::pin();
         let (_, curr) = self.scan(k, guard);
         let curr_node = unsafe { curr.as_ref() }.unwrap();
@@ -317,17 +261,17 @@ impl<T: Sized + Clone + Send + Sync> ConcurrentLL<T, Error> for LazyList<T> {
             NodeKind::Elem { key, value } if *key == k => {
                 let _curr_lock = curr_node.lock();
                 if curr_node.mark.load(Ordering::Acquire) {
-                    return Err(Error::from(super::ErrorKind::Update(k)));
+                    return Err(LLError::new(ErrorKind::Update(k)));
                 }
                 let old = value.swap(Owned::new(v), Ordering::AcqRel, guard);
                 unsafe { guard.defer_destroy(old) };
                 Ok(())
             }
-            _ => Err(Error::from(super::ErrorKind::Update(k))),
+            _ => Err(LLError::new(ErrorKind::Update(k))),
         }
     }
 
-    fn search(&self, k: u64) -> Result<T, Error> {
+    fn search(&self, k: u64) -> Result<T, LLError> {
         let guard = &epoch::pin();
         let (_, curr) = self.scan(k, guard);
         let curr_node = unsafe { curr.as_ref() }.unwrap();
@@ -339,11 +283,11 @@ impl<T: Sized + Clone + Send + Sync> ConcurrentLL<T, Error> for LazyList<T> {
                 let val_ptr = value.load(Ordering::Acquire, guard);
                 Ok(unsafe { val_ptr.as_ref() }.unwrap().clone())
             }
-            _ => Err(Error::not_found(k)),
+            _ => Err(LLError::new(ErrorKind::NotFound(k))),
         }
     }
 
-    fn delete(&self, k: u64) -> Result<(), Error> {
+    fn delete(&self, k: u64) -> Result<(), LLError> {
         let guard = &epoch::pin();
         loop {
             let (prev, curr) = self.scan(k, guard);
@@ -367,7 +311,7 @@ impl<T: Sized + Clone + Send + Sync> ConcurrentLL<T, Error> for LazyList<T> {
                     return Ok(());
                 }
                 _ => {
-                    return Err(Error::from(super::ErrorKind::Delete(k)));
+                    return Err(LLError::new(ErrorKind::Delete(k)));
                 }
             }
         }
@@ -406,45 +350,3 @@ mod test {
         }
     }
 }
-
-/*
-  SCAN(k):
-    p = HEAD; c = LOAD(p.next)
-    while c != TAIL and c.key != k:
-        p = c; c = LOAD(c.next)
-    return p, c
-
-FIND_VALID(k):
-    repeat:
-        p, c = SCAN(k)
-        LOCK(p); LOCK(c)
-        if !LOAD(p.marked) and !LOAD(c.marked)
-           and LOAD(p.next) == c: return p, c
-        UNLOCK(c); UNLOCK(p)        // Retry
-
-SEARCH(k):
-    WITH_MEMORY_GUARD:
-        c = LOAD(HEAD.next)
-        while c != TAIL:
-            if c.key == k and !LOAD(c.marked): return true
-            c = LOAD(c.next)
-        return false
-
-INSERT(k):
-    WITH_MEMORY_GUARD:
-        p, c = FIND_VALID(k)
-        if c != TAIL: UNLOCK(c); UNLOCK(p); return false
-        STORE(p.next, NEW_NODE(k, next=TAIL, marked=false))
-        UNLOCK(c); UNLOCK(p)
-        return true
-
-DELETE(k):
-    WITH_MEMORY_GUARD:
-        p, c = FIND_VALID(k)
-        if c == TAIL: UNLOCK(c); UNLOCK(p); return false
-        STORE(c.marked, true)       // 邏輯刪除
-        STORE(p.next, LOAD(c.next)) // 實體移除
-        UNLOCK(c); UNLOCK(p)
-        RETIRE(c)
-        return true
-*/

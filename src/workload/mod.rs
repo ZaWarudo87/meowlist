@@ -4,6 +4,8 @@ pub mod dumper;
 pub mod generator;
 pub mod synth;
 
+use crate::llist::ConcurrentLL;
+
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub enum Op {
     Search(u64),
@@ -65,3 +67,56 @@ pub struct InitData {
     pub d: Vec<Elem>,
 }
 
+#[cfg(feature = "lazy")]
+impl<'a> FromIterator<&'a Elem> for crate::llist::lazy_list::LazyList<u64> {
+    fn from_iter<I>(iter: I) -> Self
+    where
+        I: IntoIterator<Item = &'a Elem>,
+    {
+        use crate::llist::ConcurrentLL;
+        let list = Self::new();
+        for e in iter {
+            list.insert(e.get_id(), e.get_value()).unwrap();
+        }
+        list
+    }
+}
+
+#[cfg(feature = "lazy_seqcst")]
+impl<'a> FromIterator<&'a Elem> for crate::llist::lazy_list_seqcst::LazyListSeqCst<u64> {
+    fn from_iter<I>(iter: I) -> Self
+    where
+        I: IntoIterator<Item = &'a Elem>,
+    {
+        let list = Self::new();
+
+        for e in iter {
+            list.insert(e.get_id(), e.get_value()).unwrap();
+        }
+        list
+    }
+}
+
+#[cfg(feature = "harris")]
+impl<'a> FromIterator<&'a Elem> for crate::llist::harris_lock_free_list::HarrisLinkedList<u64> {
+    fn from_iter<I: IntoIterator<Item = &'a Elem>>(iter: I) -> Self {
+        let list = Self::new();
+
+        for e in iter {
+            list.insert(e.get_id(), e.get_value()).unwrap();
+        }
+        list
+    }
+}
+
+#[cfg(feature = "harris_seqcst")]
+impl<'a> FromIterator<&'a Elem> for crate::llist::harris_lock_free_list_seqcst::HarrisLinkedListSeqCst<u64> {
+    fn from_iter<I: IntoIterator<Item = &'a Elem>>(iter: I) -> Self {
+        let list = Self::new();
+
+        for e in iter {
+            list.insert(e.get_id(), e.get_value()).unwrap();
+        }
+        list
+    }
+}

@@ -15,7 +15,7 @@ struct CoarseInner<T> {
 }
 
 unsafe impl<T: Send> Send for CoarseInner<T> {}
-unsafe impl<T: Send + Sync> Sync for CoarseInner<T> {}
+unsafe impl<T: Sync> Sync for CoarseInner<T> {}
 
 impl<T> Drop for CoarseInner<T> {
     fn drop(&mut self) {
@@ -59,7 +59,7 @@ impl<T> Default for CoarseGrainedLL<T> {
     }
 }
 
-impl<T: Copy + Send + Sync> ConcurrentLL<T, LLError> for CoarseGrainedLL<T> {
+impl<T: Clone + Send + Sync> ConcurrentLL<T, LLError> for CoarseGrainedLL<T> {
     fn search(&self, k: u64) -> Result<T, LLError> {
         let guard = self.inner.read().unwrap();
         unsafe {
@@ -68,7 +68,7 @@ impl<T: Copy + Send + Sync> ConcurrentLL<T, LLError> for CoarseGrainedLL<T> {
                 c = (*c).next;
             }
             if c != guard.tail && (*c).key == k {
-                Ok((*c).val.expect("Data node must have value"))
+                Ok((*c).val.as_ref().expect("Data node must have value").clone())
             } else {
                 Err(LLError::new(ErrorKind::NotFound(k)))
             }

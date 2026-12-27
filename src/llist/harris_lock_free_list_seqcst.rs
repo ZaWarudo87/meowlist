@@ -2,22 +2,21 @@ use std::fmt::{self, Display};
 use std::sync::atomic::Ordering::SeqCst;
 
 use super::{ConcurrentLL, ErrorKind, LLError};
-use crate::workload::Elem;
 use crossbeam_epoch::{self as epoch, Atomic, Guard, Owned, Shared};
 
 type AtomicNodePtr<T> = Atomic<Node<T>>;
-struct Node<T: Sized + Eq + PartialEq> {
+struct Node<T> {
     val: NodeType<T>,
     next: AtomicNodePtr<T>,
 }
 
-enum NodeType<T: Sized + Eq + PartialEq> {
+enum NodeType<T> {
     Head,
     Tail,
     Elem { key: u64, value: Atomic<T> },
 }
 
-impl<T: Sized + Eq + PartialEq> Drop for Node<T> {
+impl<T> Drop for Node<T> {
     fn drop(&mut self) {
         if let NodeType::Elem { value, .. } = &mut self.val {
             let old = std::mem::replace(value, Atomic::null());
@@ -30,16 +29,16 @@ impl<T: Sized + Eq + PartialEq> Drop for Node<T> {
     }
 }
 
-pub struct Iter<'a, T: Eq + PartialEq> {
+pub struct Iter<'a, T> {
     guard: &'a epoch::Guard,
     curr: Shared<'a, Node<T>>,
 }
 
-pub struct HarrisLinkedListSeqCst<T: Sized + Eq + PartialEq> {
+pub struct HarrisLinkedListSeqCst<T> {
     head: AtomicNodePtr<T>,
 }
 
-impl<'a, T: Eq + PartialEq> Iterator for Iter<'a, T> {
+impl<'a, T> Iterator for Iter<'a, T> {
     type Item = (&'a u64, &'a T);
     fn next(&mut self) -> Option<Self::Item> {
         loop {
@@ -62,7 +61,7 @@ impl<'a, T: Eq + PartialEq> Iterator for Iter<'a, T> {
     }
 }
 
-impl<T: Sized + Eq + PartialEq> HarrisLinkedListSeqCst<T> {
+impl<T> HarrisLinkedListSeqCst<T> {
     pub fn new() -> Self {
         let tail = Atomic::new(Node {
             val: NodeType::Tail,
@@ -128,7 +127,7 @@ impl<T: Sized + Eq + PartialEq> HarrisLinkedListSeqCst<T> {
     }
 }
 
-impl<T: Sized + Eq + PartialEq> Default for HarrisLinkedListSeqCst<T> {
+impl<T> Default for HarrisLinkedListSeqCst<T> {
     fn default() -> Self {
         Self::new()
     }
@@ -136,7 +135,7 @@ impl<T: Sized + Eq + PartialEq> Default for HarrisLinkedListSeqCst<T> {
 
 impl<T, E> From<E> for HarrisLinkedListSeqCst<T>
 where
-    T: Clone + Send + Sync + Sized + Eq + PartialEq,
+    T: Clone + Send + Sync,
     E: AsRef<[T]>,
 {
     fn from(value: E) -> Self {
@@ -146,7 +145,7 @@ where
 
 impl<E> FromIterator<E> for HarrisLinkedListSeqCst<E>
 where
-    E: Clone + Eq + PartialEq + Send + Sync,
+    E: Clone + Send + Sync,
 {
     fn from_iter<T: IntoIterator<Item = E>>(iter: T) -> Self {
         let list = Self::new();
@@ -159,7 +158,7 @@ where
 
 impl<E> FromIterator<(u64, E)> for HarrisLinkedListSeqCst<E>
 where
-    E: Clone + Eq + PartialEq + Send + Sync,
+    E: Clone + Send + Sync,
 {
     fn from_iter<T: IntoIterator<Item = (u64, E)>>(iter: T) -> Self {
         let list = Self::new();
@@ -172,7 +171,7 @@ where
 
 impl<E> FromIterator<(usize, E)> for HarrisLinkedListSeqCst<E>
 where
-    E: Clone + Eq + PartialEq + Send + Sync,
+    E: Clone + Send + Sync,
 {
     fn from_iter<T: IntoIterator<Item = (usize, E)>>(iter: T) -> Self {
         let list = Self::new();
@@ -183,18 +182,7 @@ where
     }
 }
 
-impl<'a> FromIterator<&'a Elem> for HarrisLinkedListSeqCst<u64> {
-    fn from_iter<I: IntoIterator<Item = &'a Elem>>(iter: I) -> Self {
-        let list = Self::new();
-
-        for e in iter {
-            list.insert(e.get_id(), e.get_value()).unwrap();
-        }
-        list
-    }
-}
-
-impl<T: Eq + PartialEq> Drop for HarrisLinkedListSeqCst<T> {
+impl<T> Drop for HarrisLinkedListSeqCst<T> {
     fn drop(&mut self) {
         unsafe {
             let guard = epoch::unprotected();
@@ -209,7 +197,7 @@ impl<T: Eq + PartialEq> Drop for HarrisLinkedListSeqCst<T> {
     }
 }
 
-impl<T: Sized + Clone + Send + Sync + fmt::Debug + Eq + PartialEq> Display for HarrisLinkedListSeqCst<T> {
+impl<T: Clone + Send + Sync + fmt::Debug> Display for HarrisLinkedListSeqCst<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let guard = &epoch::pin();
         let l = self.iter(guard);
@@ -220,7 +208,7 @@ impl<T: Sized + Clone + Send + Sync + fmt::Debug + Eq + PartialEq> Display for H
     }
 }
 
-impl<T: Clone + Send + Sync + Sized + Eq + PartialEq> ConcurrentLL<T, LLError>
+impl<T: Clone + Send + Sync> ConcurrentLL<T, LLError>
     for HarrisLinkedListSeqCst<T>
 {
     fn insert(&self, k: u64, v: T) -> Result<(), LLError> {
@@ -331,43 +319,3 @@ impl<T: Clone + Send + Sync + Sized + Eq + PartialEq> ConcurrentLL<T, LLError>
         "Harris-Linked-List SeqCst"
     }
 }
-
-/*
- * // next 是原子 (pointer, mark)；以下操作都在 MEMORY_GUARD 內執行
-FIND_CLEAN(k):
-  retry:
-    p = HEAD; c = PTR(LOAD(p.next))
-    while c != TAIL:
-        succ, marked = LOAD(c.next)
-        if marked:
-            if !CAS(p.next, (c,false), (succ,false)): goto retry
-            RETIRE_ONCE(c)         // 成功斷鏈者安排安全回收
-            c = succ
-        else:
-            if c.key == k: return p, c
-            p = c; c = succ
-    return p, TAIL
-
-SEARCH(k):
-    p, c = FIND_CLEAN(k)
-    return c != TAIL and !IS_MARKED(LOAD(c.next))
-
-INSERT(k):
-    repeat:
-        p, c = FIND_CLEAN(k)
-        if c != TAIL: return false
-        n = NEW_NODE(k, next=(TAIL,false))
-        if CAS(p.next, (TAIL,false), (n,false)): return true
-        DISCARD_UNPUBLISHED(n)       // CAS 失敗，重掃並重新檢查重複 Key
-
-DELETE(k):
-    repeat:
-        p, c = FIND_CLEAN(k)
-        if c == TAIL: return false
-        succ, marked = LOAD(c.next)
-        if marked: continue
-        if !CAS(c.next, (succ,false), (succ,true)): continue
-        if CAS(p.next, (c,false), (succ,false)):
-            RETIRE_ONCE(c)
-        return true                 // 即使實體移除失敗，別的執行緒也能協助
-*/
