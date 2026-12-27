@@ -9,14 +9,11 @@ use std::{
     time::Duration,
 };
 
-use crossbeam_epoch::{self as epoch, Atomic};
 use meowlist::llist::{
     ConcurrentLL, LLError,
     harris_lock_free_list::HarrisLinkedList,
-    lazy_list::{self, LazyList},
+    lazy_list::LazyList,
 };
-
-static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn basic_test<T, R>()
 where
@@ -24,6 +21,7 @@ where
     T: ConcurrentLL<i32, R> + Default + 'static + Display,
 {
     let l = Arc::new(T::default());
+    let counter = Arc::new(AtomicUsize::new(0));
 
     let mut threads = Vec::new();
     let create: Arc<RwLock<usize>> = Arc::new(RwLock::new(0));
@@ -31,6 +29,7 @@ where
     for i in 0..8 {
         let l = l.clone();
         let cnt = create.clone();
+        let counter = counter.clone();
         threads.push(thread::spawn(move || {
             {
                 let mut l = cnt.write().unwrap();
@@ -48,8 +47,8 @@ where
             eprintln!("[{i}] start!");
 
             for _ in 0..10 {
-                let cnt = COUNTER.fetch_add(1, Ordering::Relaxed);
-                l.insert(cnt as _, i).unwrap();
+                let id = counter.fetch_add(1, Ordering::Relaxed);
+                l.insert(id as _, i).unwrap();
             }
             println!("{i}: {:?}", l.delete(30 as _));
         }))
@@ -77,6 +76,6 @@ where
 }
 
 fn main() {
-    // basic_test::<LazyList<i32>, lazy_list::Error>();
+    basic_test::<LazyList<i32>, LLError>();
     basic_test::<HarrisLinkedList<i32>, LLError>();
 }
