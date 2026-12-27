@@ -76,6 +76,7 @@ impl<T: Clone + Send + Sync> ConcurrentLL<T, LLError> for CoarseGrainedLL<T> {
     }
 
     fn insert(&self, k: u64, v: T) -> Result<(), LLError> {
+        #[allow(clippy::readonly_write_lock)]
         let guard = self.inner.write().unwrap();
         unsafe {
             let mut p = guard.head;
@@ -98,6 +99,7 @@ impl<T: Clone + Send + Sync> ConcurrentLL<T, LLError> for CoarseGrainedLL<T> {
     }
 
     fn update(&self, k: u64, v: T) -> Result<(), LLError> {
+        #[allow(clippy::readonly_write_lock)]
         let guard = self.inner.write().unwrap();
         unsafe {
             let mut c = (*guard.head).next;
@@ -113,6 +115,7 @@ impl<T: Clone + Send + Sync> ConcurrentLL<T, LLError> for CoarseGrainedLL<T> {
     }
 
     fn delete(&self, k: u64) -> Result<(), LLError> {
+        #[allow(clippy::readonly_write_lock)]
         let guard = self.inner.write().unwrap();
         unsafe {
             let mut p = guard.head;

@@ -333,12 +333,12 @@ impl<T> Drop for LazyListSeqCst<T> {
 
 #[cfg(test)]
 mod test {
-    use crate::llist::lazy_list::LazyList;
+    use crate::llist::lazy_list_seqcst::LazyListSeqCst;
     use crossbeam_epoch::{self as epoch};
 
     #[test]
     fn create_new_list() {
-        let l = LazyList::from([0]);
+        let l = LazyListSeqCst::from([0]);
         for (i, elem) in l.iter(&epoch::pin()).enumerate() {
             assert_eq!(*elem.0, i as u64);
             assert_eq!(*elem.1, i as i32);
